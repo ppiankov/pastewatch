@@ -8,7 +8,7 @@ import Glibc
 import Darwin
 #endif
 
-// WO-730@v1: copied executables keep real kernel identity observable without replacing an installed binary.
+// WO-730@v2: copied executables keep real kernel identity observable without replacing an installed binary.
 final class RunningExecutableIdentityTests: XCTestCase {
     private let reader = SystemRunningExecutableIdentityReader()
     private static let waitNanoseconds: UInt64 = 5_000_000_000
@@ -16,7 +16,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
     private static let compilerWait: DispatchTimeInterval = .seconds(10)
     private static let terminationWait: DispatchTimeInterval = .seconds(5)
 
-    // WO-730@v1: unchanged identity is observable but cannot establish the server's startup baseline.
+    // WO-730@v2: unchanged identity is observable but cannot establish the server's startup baseline.
     func testAUnmodifiedExecutableRemainsUnverified() throws {
         let fixture = try makeFixture()
         XCTAssertEqual(reader.runningIdentity(pid: fixture.child.pid), fixture.original.observation)
@@ -24,7 +24,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
         try assertVerdict(pid: fixture.child.pid, reader: reader, stale: false)
     }
 
-    // WO-730@v1: preserving timestamps does not preserve the executable vnode after a replacement.
+    // WO-730@v2: preserving timestamps does not preserve the executable vnode after a replacement.
     func testBRenameAndCopyWithPreservedMtimeIsObservedStale() throws {
         let fixture = try makeFixture()
         let old = fixture.root.appendingPathComponent("old executable")
@@ -39,7 +39,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
         try assertVerdict(pid: fixture.child.pid, reader: reader, stale: true)
     }
 
-    // WO-730@v1: a literal '(deleted)' decoy must never replace the kernel-held identity of an unlinked executable.
+    // WO-730@v2: a literal '(deleted)' decoy must never replace the kernel-held identity of an unlinked executable.
     func testCUnlinkAndRecreateIgnoresDeletedSuffixDecoy() throws {
         let fixture = try makeFixture()
         try FileManager.default.removeItem(at: fixture.executable)
@@ -53,7 +53,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
         try assertVerdict(pid: fixture.child.pid, reader: reader, stale: true)
     }
 
-    // WO-730@v1: argv[0] retains the invocation symlink even after the original Cellar directory disappears.
+    // WO-730@v2: the absolute invocation retains its symlink even after the original Cellar directory disappears.
     func testDCellarSymlinkSwapAndOriginalRemovalIsObservedStale() throws {
         let fixture = try makeFixture(cellar: true)
         let replacement = fixture.root.appendingPathComponent("Cellar/2.0/probe")
@@ -68,7 +68,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
     }
 
     #if !os(Linux)
-    // WO-730@v1: a low-address read-only data mapping must not masquerade as the executable's RX vnode.
+    // WO-730@v2: a low-address read-only data mapping must not masquerade as the executable's RX vnode.
     func testEReadOnlyMappingCannotBecomeExecutableIdentity() throws {
         let fixture = try makeFixture()
         let dataFile = fixture.root.appendingPathComponent("mapped data")
@@ -85,7 +85,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
         let own = try reader.fileIdentity(at: ownPath)
         let dataIdentity = try reader.fileIdentity(at: dataFile.path)
         XCTAssertNotEqual(own.inode, dataIdentity.inode)
-        // WO-730@v1: mmap hints are not promises, so examine the real candidate even when it lies above the executable.
+        // WO-730@v2: mmap hints are not promises, so examine the real candidate even when it lies above the executable.
         var dataRegion = proc_regionwithpathinfo()
         let bufferSize = Int32(MemoryLayout<proc_regionwithpathinfo>.stride)
         let received = proc_pidinfo(getpid(), PROC_PIDREGIONPATHINFO, UInt64(UInt(bitPattern: mapped)), &dataRegion, bufferSize)
@@ -97,7 +97,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
     }
     #endif
 
-    // WO-730@v1: reserved and nonexistent PIDs must never yield a guessed executable identity.
+    // WO-730@v2: reserved and nonexistent PIDs must never yield a guessed executable identity.
     func testFUnavailablePIDsCannotBeVerified() {
         for pid: Int32 in [1, Int32.max] {
             guard case .cannotVerify = reader.runningIdentity(pid: pid) else {
@@ -107,17 +107,42 @@ final class RunningExecutableIdentityTests: XCTestCase {
         }
     }
 
-    // WO-730@v1: bare or relative argv[0] cannot be resolved through the observer's PATH or current directory.
+    // WO-730@v2: relative exec paths and argv[0] cannot be resolved through the observer's PATH or current directory.
     func testGBareAndRelativeArgvZeroRemainUnverified() throws {
         for argument in ["probe", "relative/probe"] {
-            let fixture = try makeFixture(argvZero: argument)
+            let fixture = try makeFixture(argvZero: argument, invocation: .relative)
             XCTAssertEqual(reader.runningIdentity(pid: fixture.child.pid), fixture.original.observation)
             XCTAssertNil(reader.invocationPath(pid: fixture.child.pid))
             try assertVerdict(pid: fixture.child.pid, reader: reader, stale: false)
         }
     }
 
-    // WO-730@v1: overlay/backing-device differences cannot prove that either equal or different inodes are stale.
+    #if !os(Linux)
+    // WO-730@v2: a launcher's PATH search is recorded by the kernel even when argv[0] is bare.
+    func testHPathLookupUsesKernelExecPathForCellarSwap() throws {
+        let fixture = try makeFixture(argvZero: "probe", cellar: true, invocation: .pathLookup)
+        XCTAssertEqual(reader.invocationPath(pid: fixture.child.pid), fixture.invoked.path)
+        try assertVerdict(pid: fixture.child.pid, reader: reader, stale: false)
+        let replacement = fixture.root.appendingPathComponent("Cellar/2.0/probe")
+        try FileManager.default.createDirectory(at: replacement.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture.executable, to: replacement)
+        try FileManager.default.removeItem(at: fixture.invoked)
+        try FileManager.default.createSymbolicLink(at: fixture.invoked, withDestinationURL: replacement)
+        try FileManager.default.removeItem(at: fixture.executable.deletingLastPathComponent())
+        XCTAssertEqual(reader.invocationPath(pid: fixture.child.pid), fixture.invoked.path)
+        XCTAssertEqual(reader.runningIdentity(pid: fixture.child.pid), fixture.original.observation)
+        try assertVerdict(pid: fixture.child.pid, reader: reader, stale: true)
+    }
+
+    // WO-730@v2: absolute argv[0] remains usable when the kernel-recorded exec path is relative.
+    func testIRelativeExecPathFallsBackToAbsoluteArgvZero() throws {
+        let fixture = try makeFixture(invocation: .relative)
+        XCTAssertEqual(reader.invocationPath(pid: fixture.child.pid), fixture.invoked.path)
+        try assertVerdict(pid: fixture.child.pid, reader: reader, stale: false)
+    }
+    #endif
+
+    // WO-730@v2: overlay/backing-device differences cannot prove that either equal or different inodes are stale.
     func test2DifferentDevicesRemainUnverified() throws {
         for inode: UInt64 in [10, 11] {
             let evidence = InjectedIdentityReader(running: .identified(inode: 10, device: 1),
@@ -126,7 +151,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
         }
     }
 
-    // WO-730@v1: missing paths are positive stale evidence; permission errors and missing observations are not.
+    // WO-730@v2: missing paths are positive stale evidence; permission errors and missing observations are not.
     func testObservationFailuresAndMissingInvocationPathNeverProduceOK() throws {
         for failure in [POSIXErrorCode.ENOENT, .ENOTDIR, .EPERM] {
             let evidence = InjectedIdentityReader(running: .identified(inode: 10, device: 1), failure: failure)
@@ -136,7 +161,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
         try assertVerdict(pid: 42, reader: unavailable, stale: false)
     }
 
-    // WO-730@v1: all observed verdicts preserve the no-ok aggregate and existing reconnect instruction.
+    // WO-730@v2: all observed verdicts preserve the no-ok aggregate and existing reconnect instruction.
     private func assertVerdict(pid: Int32, reader: any RunningExecutableIdentityReading, stale: Bool,
                                file: StaticString = #filePath, line: UInt = #line) throws {
         let doctor = try Doctor.parse([])
@@ -153,8 +178,9 @@ final class RunningExecutableIdentityTests: XCTestCase {
         }
     }
 
-    // WO-730@v1: each child uses a private copied executable on the build filesystem and is always reaped in teardown.
-    private func makeFixture(argvZero: String? = nil, cellar: Bool = false) throws -> ExecutableFixture {
+    // WO-730@v2: each child uses a private copied executable on the build filesystem and is always reaped in teardown.
+    private func makeFixture(argvZero: String? = nil, cellar: Bool = false,
+                             invocation: FixtureInvocation = .absolute) throws -> ExecutableFixture {
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent(".build/identity fixture-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -163,10 +189,24 @@ final class RunningExecutableIdentityTests: XCTestCase {
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         let sourceExecutable = try buildFixtureExecutable(root: root)
         try FileManager.default.copyItem(at: sourceExecutable, to: executable)
-        let invoked = cellar ? root.appendingPathComponent("current") : executable
-        if cellar { try FileManager.default.createSymbolicLink(at: invoked, withDestinationURL: executable) }
+        // WO-730@v2: PATH fixtures own their bin directory and never use the observer's search path.
+        let invoked = invocation == .pathLookup ? root.appendingPathComponent("bin/probe") :
+            (cellar ? root.appendingPathComponent("current") : executable)
+        if invoked != executable {
+            try FileManager.default.createDirectory(at: invoked.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: invoked, withDestinationURL: executable)
+        }
         let original = try reader.fileIdentity(at: executable.path)
-        let child = try IdentityChild(executable: invoked.path, argvZero: argvZero ?? invoked.path)
+        let launchPath: String
+        switch invocation {
+        case .absolute: launchPath = invoked.path
+        case .relative:
+            launchPath = ([".build", root.lastPathComponent] + invoked.pathComponents.dropFirst(root.pathComponents.count))
+                .joined(separator: "/")
+        case .pathLookup: launchPath = invoked.lastPathComponent
+        }
+        let searchPath = invocation == .pathLookup ? invoked.deletingLastPathComponent().path : nil
+        let child = try IdentityChild(executable: launchPath, argvZero: argvZero ?? invoked.path, searchPath: searchPath)
         addTeardownBlock { XCTAssertTrue(child.stop(), "child did not terminate within the bounded teardown") }
         guard child.waitForReadiness() else {
             throw NSError(domain: "RunningExecutableIdentityTests", code: 2,
@@ -184,14 +224,21 @@ final class RunningExecutableIdentityTests: XCTestCase {
                       userInfo: [NSLocalizedDescriptionKey: "child identity unavailable within the bounded wait"])
     }
 
-    // WO-730@v1: a local test executable avoids macOS platform-signature restrictions on copied system tools.
+    // WO-730@v2: invocation forms explicitly distinguish kernel exec-path evidence from argv[0].
+    private enum FixtureInvocation {
+        case absolute
+        case relative
+        case pathLookup
+    }
+
+    // WO-730@v2: a local test executable avoids macOS platform-signature restrictions on copied system tools.
     private func buildFixtureExecutable(root: URL) throws -> URL {
         let source = root.appendingPathComponent("probe.c")
         let executable = root.appendingPathComponent("compiled probe")
         let program = """
         #include <errno.h>
         #include <unistd.h>
-        // WO-730@v1: echo readiness, then remain blocked on the test-owned input pipe.
+        // WO-730@v2: echo readiness, then remain blocked on the test-owned input pipe.
         int main(void) {
             char bytes[64];
             for (;;) {
@@ -230,7 +277,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
         return executable
     }
 
-    // WO-730@v1: fixture state is explicit rather than shared between replacement scenarios.
+    // WO-730@v2: fixture state is explicit rather than shared between replacement scenarios.
     private struct ExecutableFixture {
         let root: URL
         let sourceExecutable: URL
@@ -240,34 +287,36 @@ final class RunningExecutableIdentityTests: XCTestCase {
         let original: ExecutableFileIdentity
     }
 
-    // WO-730@v1: device-mismatch and error controls inject evidence, never a fabricated OS process.
+    // WO-730@v2: device-mismatch and error controls inject evidence, never a fabricated OS process.
     private struct InjectedIdentityReader: RunningExecutableIdentityReading {
         var running: RunningExecutableIdentityResult
         var current = ExecutableFileIdentity(inode: 10, device: 1)
         var failure: POSIXErrorCode?
 
-        // WO-730@v1: the comparison consumes exactly the observation supplied by the test.
+        // WO-730@v2: the comparison consumes exactly the observation supplied by the test.
         func runningIdentity(pid: Int32) -> RunningExecutableIdentityResult { running }
 
-        // WO-730@v1: a synthetic absolute invocation path avoids host PATH or config reads.
+        // WO-730@v2: a synthetic absolute invocation path avoids host PATH or config reads.
         func invocationPath(pid: Int32) -> String? { "/fixture/probe" }
 
-        // WO-730@v1: errno distinguishes a missing invocation from an unobservable one.
+        // WO-730@v2: errno distinguishes a missing invocation from an unobservable one.
         func fileIdentity(at path: String) throws -> ExecutableFileIdentity {
             if let failure { throw POSIXError(failure) }
             return current
         }
     }
 
-    // WO-730@v1: direct spawning controls argv[0] and keeps stdin open without shell parsing or child helpers.
+    // WO-730@v2: direct spawning controls argv[0] and keeps stdin open without shell parsing or child helpers.
     private final class IdentityChild {
         let pid: Int32
         private let input: Int32
         private let output: Int32
         private var stopped = false
+        // WO-730@v2: the caller's PATH is temporarily controlled only around posix_spawnp and restored before returning.
+        private static let pathLock = NSLock()
 
-        // WO-730@v1: all setup failures close descriptors; successful children are owned by the test teardown.
-        init(executable: String, argvZero: String) throws {
+        // WO-730@v2: all setup failures close descriptors; successful children are owned by the test teardown.
+        init(executable: String, argvZero: String, searchPath: String? = nil) throws {
             var descriptors: [Int32] = [-1, -1]
             guard pipe(&descriptors) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             var retainInput = false
@@ -281,7 +330,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
                 close(outputDescriptors[1])
                 if !retainInput { close(outputDescriptors[0]) }
             }
-            // WO-730@v1: queue the probe before spawning while the parent's read end guarantees no child-pipe SIGPIPE.
+            // WO-730@v2: queue the probe before spawning while the parent's read end guarantees no child-pipe SIGPIPE.
             let probe = Array("ready\n".utf8)
             let written = probe.withUnsafeBytes { write(descriptors[1], $0.baseAddress, $0.count) }
             guard written == probe.count else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -306,10 +355,16 @@ final class RunningExecutableIdentityTests: XCTestCase {
             var arguments: [UnsafeMutablePointer<CChar>?] = [argument, nil]
             var environment: [UnsafeMutablePointer<CChar>?] = [nil]
             var child: Int32 = 0
-            let result = arguments.withUnsafeMutableBufferPointer { argv in
-                environment.withUnsafeMutableBufferPointer { env in
-                    guard let argv = argv.baseAddress, let env = env.baseAddress else { return EINVAL }
-                    return executable.withCString { posix_spawn(&child, $0, &actions, nil, argv, env) }
+            // WO-730@v2: posix_spawnp searches the caller's PATH; the child's environment alone cannot control it.
+            let result = Self.withSearchPath(searchPath) {
+                arguments.withUnsafeMutableBufferPointer { argv in
+                    environment.withUnsafeMutableBufferPointer { env in
+                        guard let argv = argv.baseAddress, let env = env.baseAddress else { return EINVAL }
+                        return executable.withCString {
+                            if searchPath != nil { return posix_spawnp(&child, $0, &actions, nil, argv, env) }
+                            return posix_spawn(&child, $0, &actions, nil, argv, env)
+                        }
+                    }
                 }
             }
             try Self.check(result)
@@ -319,7 +374,24 @@ final class RunningExecutableIdentityTests: XCTestCase {
             retainInput = true
         }
 
-        // WO-730@v1: the echo proves startup finished before removing files the dynamic loader may still need.
+        // WO-730@v2: serializing the short PATH override keeps the real launch lookup local to this fixture.
+        private static func withSearchPath(_ path: String?, operation: () -> Int32) -> Int32 {
+            guard let path else { return operation() }
+            pathLock.lock()
+            defer { pathLock.unlock() }
+            let previous = getenv("PATH").map { String(cString: $0) }
+            guard setenv("PATH", path, 1) == 0 else { return errno }
+            defer {
+                if let previous {
+                    XCTAssertEqual(setenv("PATH", previous, 1), 0, "unable to restore fixture PATH")
+                } else {
+                    XCTAssertEqual(unsetenv("PATH"), 0, "unable to restore fixture PATH")
+                }
+            }
+            return operation()
+        }
+
+        // WO-730@v2: the echo proves startup finished before removing files the dynamic loader may still need.
         func waitForReadiness() -> Bool {
             let deadline = DispatchTime.now().uptimeNanoseconds + RunningExecutableIdentityTests.waitNanoseconds
             var collected: [UInt8] = []
@@ -341,7 +413,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
             return false
         }
 
-        // WO-730@v1: no regression can leave a child running indefinitely or hang the test suite during teardown.
+        // WO-730@v2: no regression can leave a child running indefinitely or hang the test suite during teardown.
         func stop() -> Bool {
             guard !stopped else { return true }
             stopped = true
@@ -353,7 +425,7 @@ final class RunningExecutableIdentityTests: XCTestCase {
             return reapWithinDeadline()
         }
 
-        // WO-730@v1: EINTR is retried without turning a bounded wait into a blocking waitpid.
+        // WO-730@v2: EINTR is retried without turning a bounded wait into a blocking waitpid.
         private func reapWithinDeadline() -> Bool {
             let deadline = DispatchTime.now().uptimeNanoseconds + RunningExecutableIdentityTests.waitNanoseconds
             while DispatchTime.now().uptimeNanoseconds < deadline {
@@ -366,14 +438,14 @@ final class RunningExecutableIdentityTests: XCTestCase {
             return false
         }
 
-        // WO-730@v1: spawn APIs return their errno directly rather than setting the process errno.
+        // WO-730@v2: spawn APIs return their errno directly rather than setting the process errno.
         private static func check(_ result: Int32) throws {
             if result != 0 { throw POSIXError(POSIXErrorCode(rawValue: result) ?? .EIO) }
         }
     }
 }
 
-// WO-730@v1: expected OS identities use the same normalized inode and device pair as production observations.
+// WO-730@v2: expected OS identities use the same normalized inode and device pair as production observations.
 private extension ExecutableFileIdentity {
     var observation: RunningExecutableIdentityResult { .identified(inode: inode, device: device) }
 }

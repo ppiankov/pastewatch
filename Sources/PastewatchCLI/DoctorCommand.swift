@@ -403,10 +403,10 @@ struct Doctor: ParsableCommand {
         }
     }
 
-    // WO-730@v1: executable observations can establish staleness, but never a fresh server verdict.
+    // WO-730@v2: executable observations can establish staleness, but never a fresh server verdict.
     func checkMCPProcesses(
         processList: (() throws -> [MCPProcessSnapshot])? = nil,
-        // WO-730@v1: identity evidence can be supplied independently of a fixture process inventory.
+        // WO-730@v2: identity evidence can be supplied independently of a fixture process inventory.
         identityReader: (any RunningExecutableIdentityReading)? = nil,
         clock: () -> Date = { Date() }
     ) -> [CheckResult] {
@@ -417,7 +417,7 @@ struct Doctor: ParsableCommand {
             }
             // WO-703@v2: timestamps remain age metadata, not evidence about an executable replacement.
             let now = clock()
-            // WO-730@v1: injected process lists need their own identity evidence, not unrelated host PIDs.
+            // WO-730@v2: injected process lists need their own identity evidence, not unrelated host PIDs.
             var reader = identityReader
             if reader == nil, processList == nil { reader = SystemRunningExecutableIdentityReader() }
             let rows = processes.map { checkMCPProcess($0, identityReader: reader, now: now) }
@@ -430,7 +430,7 @@ struct Doctor: ParsableCommand {
         }
     }
 
-    // WO-730@v1: positive OS evidence can report staleness, but no observation establishes freshness.
+    // WO-730@v2: positive OS evidence can report staleness, but no observation establishes freshness.
     private func checkMCPProcess(_ snapshot: MCPProcessSnapshot, identityReader: (any RunningExecutableIdentityReading)?,
                                  now: Date) -> CheckResult {
         let stale = identityReader.map { isObservedStale(pid: snapshot.pid, reader: $0) } ?? false
@@ -442,11 +442,11 @@ struct Doctor: ParsableCommand {
         }
         detail += "; the server checks its own executable on every tool call and refuses if it was replaced; " +
             "reconnect MCP or restart the agent session when it refuses"
-        // WO-730@v1: unverified rows never become ok, and only observed stale rows warn.
+        // WO-730@v2: unverified rows never become ok, and only observed stale rows warn.
         return CheckResult(check: "mcp", status: stale ? "warn" : "info", detail: detail)
     }
 
-    // WO-730@v1: inode comparisons are meaningful only on the same device; missing paths are independent evidence.
+    // WO-730@v2: inode comparisons are meaningful only on the same device; missing paths are independent evidence.
     private func isObservedStale(pid: Int, reader: any RunningExecutableIdentityReading) -> Bool {
         guard let pid = Int32(exactly: pid),
               case .identified(let inode, let device) = reader.runningIdentity(pid: pid),
