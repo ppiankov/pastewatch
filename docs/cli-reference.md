@@ -736,10 +736,15 @@ pastewatch-cli doctor --json # programmatic output
 
 Shows CLI version, config status, hook status, MCP server processes (with per-process `--min-severity` and `--audit-log`), and Homebrew version.
 
-<!-- WO-703@v2: only the server holds the executable identity captured when it started. -->
-Each running MCP server is reported as **running; executable freshness unverified**;
-the aggregate is informational, never an `ok` freshness verdict. The server checks
-its own executable on every tool call and refuses if it was replaced, with an
+<!-- WO-730@v1: observed staleness does not turn a surviving process into proof of freshness. -->
+Running MCP servers normally report **running; executable freshness unverified**;
+the aggregate is never an `ok` freshness verdict.
+Doctor warns **stale (observed)** only when the OS identifies the running executable
+and its absolute invocation path is gone, or the file now at that path has the same
+device but a different inode. Device mismatches, unavailable observations, and bare
+or relative invocation paths stay unverified; doctor never guesses via its own PATH.
+The aggregate warns if any server is observed stale, otherwise it is informational.
+The server checks its own executable on every tool call and refuses if it was replaced, with an
 instruction to reconnect MCP or restart the agent session. Process age is metadata,
 not proof of freshness. Initialization reports `serverInfo.version`; every tool result,
 including a refused tool call, includes `_meta.server_version` without changing
