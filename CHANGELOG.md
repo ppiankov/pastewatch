@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+<!-- WO-703@v2: external process metadata cannot prove a running server's executable freshness. -->
+- Report running MCP servers as executable freshness unverified in doctor, retaining process details and the server's reconnect remedy without claiming a server is fresh. (WO-703)
+
 ## [0.44.1] - 2026-10-24
 
 ### Security

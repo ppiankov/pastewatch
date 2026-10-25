@@ -9,11 +9,10 @@ struct CheckResult {
     let detail: String
 }
 
-// WO-671@v2: process age and optional reported version identify sessions that survived an upgrade.
+// WO-703@v2: process metadata cannot establish the executable identity held by a running server.
 struct MCPProcessSnapshot {
     let pid: Int
     let startedAt: Date?
-    var serverVersion: String?
     var minimumSeverity = "high (default)"
     var auditLog = "none"
 }
@@ -404,10 +403,9 @@ struct Doctor: ParsableCommand {
         }
     }
 
-    // WO-671@v2: injected process and clock snapshots exercise the production stale-session diagnosis.
+    // WO-703@v2: an external inventory cannot promote a running server to a verified executable verdict.
     func checkMCPProcesses(
         processList: (() throws -> [MCPProcessSnapshot])? = nil,
-        binaryModifiedAt: () -> Date? = Doctor.installedBinaryModificationDate,
         clock: () -> Date = { Date() }
     ) -> [CheckResult] {
         do {
@@ -415,41 +413,26 @@ struct Doctor: ParsableCommand {
             guard !processes.isEmpty else {
                 return [CheckResult(check: "mcp", status: "info", detail: "no MCP server processes found")]
             }
-            let modifiedAt = binaryModifiedAt()
+            // WO-703@v2: timestamps remain age metadata, not evidence about an executable replacement.
             let now = clock()
-            let rows = processes.map { checkMCPProcess($0, binaryModifiedAt: modifiedAt, now: now) }
-            let status = rows.contains { $0.status == "warn" } ? "warn" : "ok"
-            return [CheckResult(check: "mcp", status: status, detail: "\(processes.count) running")] + rows
+            let rows = processes.map { checkMCPProcess($0, now: now) }
+            return [CheckResult(check: "mcp", status: "info",
+                                detail: "\(processes.count) running; freshness unverified")] + rows
         } catch {
             return [CheckResult(check: "mcp", status: "warn", detail: "unable to inspect MCP server processes")]
         }
     }
 
-    // WO-671@v2: warnings identify stale or unverifiable servers without probing their executable or stdin.
-    private func checkMCPProcess(_ snapshot: MCPProcessSnapshot, binaryModifiedAt: Date?, now: Date) -> CheckResult {
-        var detail = "PID \(snapshot.pid): min-severity=\(snapshot.minimumSeverity), audit-log=\(snapshot.auditLog)"
-        var reasons: [String] = []
-        if let version = snapshot.serverVersion, version != AppVersion.current {
-            reasons.append("server version \(version) differs from installed \(AppVersion.current)")
-        }
+    // WO-703@v2: only the server can compare its executable with the identity captured at startup.
+    private func checkMCPProcess(_ snapshot: MCPProcessSnapshot, now: Date) -> CheckResult {
+        var detail = "PID \(snapshot.pid): running; executable freshness unverified; " +
+            "min-severity=\(snapshot.minimumSeverity), audit-log=\(snapshot.auditLog)"
         if let startedAt = snapshot.startedAt {
             detail += ", age-seconds=\(Int(max(0, now.timeIntervalSince(startedAt))))"
-            if let binaryModifiedAt, startedAt < binaryModifiedAt {
-                reasons.append("started before the installed binary was updated")
-            }
-        } else if snapshot.serverVersion == nil {
-            reasons.append("server start time and version are unavailable; freshness cannot be verified")
         }
-        guard !reasons.isEmpty else { return CheckResult(check: "mcp", status: "info", detail: detail) }
-        detail += "; " + reasons.joined(separator: "; ") + "; reconnect MCP or restart the agent session"
-        return CheckResult(check: "mcp", status: "warn", detail: detail)
-    }
-
-    // WO-671@v2: compare process start time with the installed target, not a Homebrew symlink timestamp.
-    private static func installedBinaryModificationDate() -> Date? {
-        guard let argument = ProcessInfo.processInfo.arguments.first else { return nil }
-        let path = URL(fileURLWithPath: argument).resolvingSymlinksInPath().path
-        return (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        detail += "; the server checks its own executable on every tool call and refuses if it was replaced; " +
+            "reconnect MCP or restart the agent session when it refuses"
+        return CheckResult(check: "mcp", status: "info", detail: detail)
     }
 
     // WO-671@v2: one process snapshot supplies real start times on Darwin and Linux without running old binaries.

@@ -736,10 +736,12 @@ pastewatch-cli doctor --json # programmatic output
 
 Shows CLI version, config status, hook status, MCP server processes (with per-process `--min-severity` and `--audit-log`), and Homebrew version.
 
-<!-- WO-671@v2: an upgraded binary does not refresh a server already attached to an agent session. -->
-MCP processes started before the installed binary's modification time, or with a
-different reported version, receive a warning to reconnect MCP or restart the
-agent session. Initialization reports `serverInfo.version`; every tool result,
+<!-- WO-703@v2: only the server holds the executable identity captured when it started. -->
+Each running MCP server is reported as **running; executable freshness unverified**;
+the aggregate is informational, never an `ok` freshness verdict. The server checks
+its own executable on every tool call and refuses if it was replaced, with an
+instruction to reconnect MCP or restart the agent session. Process age is metadata,
+not proof of freshness. Initialization reports `serverInfo.version`; every tool result,
 including a refused tool call, includes `_meta.server_version` without changing
 the tool's content payload. If process inspection fails, doctor reports that it
 could not inspect servers rather than claiming that none is running.

@@ -1,11 +1,12 @@
 # Troubleshooting
 
-<!-- WO-671@v2: prefer a narrow edit and reconnect a stale server rather than rebuilding an opaque file. -->
+<!-- WO-703@v2: an external process inventory cannot verify the server's startup executable identity. -->
 ## MCP tools are missing after an upgrade
 
-Run `pastewatch-cli doctor`. A running server can outlive an upgrade: warnings
-identify processes started before the installed binary was updated, or reporting
-a different version. Reconnect MCP or restart the agent session to load the new
+Run `pastewatch-cli doctor`. Each server is listed as **running; executable freshness
+unverified**, not fresh based on its age or the installed binary's timestamp. The
+server checks its own executable on every tool call and refuses if it was replaced;
+follow its instruction to reconnect MCP or restart the agent session to load the new
 server. Initialization exposes `serverInfo.version`; tool results expose
 `_meta.server_version`.
 
