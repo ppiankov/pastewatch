@@ -635,6 +635,7 @@ public struct DirectoryScanner {
 
     // WO-686@v1: mapping failures preserve refusal and add diagnostic-only source locations.
     // WO-639: pass index-owning strings to source metadata rebasing without changing parsing or range lookup.
+    // WO-689@v2: file-aware scans supply a closed config-format signal without changing pathless callers.
     /// WO-128: scan file content without hiding configured shared-pattern load failures.
     public static func scanFileContentOrThrow(
         content: String,
@@ -646,12 +647,16 @@ public struct DirectoryScanner {
     ) throws -> [DetectedMatch] {
         // WO-595@v2: structured parsing must not bypass whole-file and line limits.
         try DetectionRules.validateFileInput(content, limits: limits)
+        // WO-689@v2: only these config formats distinguish stored end-of-line values from source references.
+        let configFormats: Set<String> = ["toml", "env", "ini", "conf", "cfg", "properties", "yaml", "yml"]
+        let fileFormat: CredentialFileFormat = configFormats.contains(ext.lowercased()) ? .configuration : .source
         guard let parser = parserForExtension(ext, config: config) else {
             return try DetectionRules.scanFileIOOrThrow(
                 content,
                 config: config,
                 customRules: customRules,
-                limits: limits
+                limits: limits,
+                fileFormat: fileFormat
             ).map { match in
                 // WO-639: raw matches already use source indices but still need identity verification.
                 sourceMatch(match, range: match.range, line: match.line, filePath: relativePath,
@@ -671,7 +676,8 @@ public struct DirectoryScanner {
                 content,
                 config: config,
                 customRules: customRules,
-                limits: limits
+                limits: limits,
+                fileFormat: fileFormat
             ).map { match in
                 // WO-639: preserve raw targeting when a structured parser yields no values.
                 sourceMatch(match, range: match.range, line: match.line, filePath: relativePath,
@@ -688,7 +694,8 @@ public struct DirectoryScanner {
                 pv.value,
                 config: config,
                 customRules: customRules,
-                limits: limits
+                limits: limits,
+                fileFormat: fileFormat
             ) {
                 guard let sourceRange = sourceRange(
                     of: vm.value,
@@ -749,7 +756,7 @@ public struct DirectoryScanner {
         let needsRawScan = !customRules.isEmpty || !config.customRules.isEmpty
             || !config.sharedPatternFiles.isEmpty || ext.lowercased() == "xml"
         let rawMatches = needsRawScan ? try DetectionRules.scanFileIOOrThrow(
-            content, config: config, customRules: customRules, limits: limits
+            content, config: config, customRules: customRules, limits: limits, fileFormat: fileFormat
         ) : []
 
         // XML files: also run raw detection for XML-specific tag patterns

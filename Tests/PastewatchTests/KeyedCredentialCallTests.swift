@@ -150,7 +150,7 @@ final class KeyedCredentialCallTests: XCTestCase {
         }
     }
 
-    // WO-688@v1: pre-existing config false negatives are tracked separately, not fixed by source precision.
+    // WO-689@v2: file-format evidence closes config gaps without changing pathless source recognition.
     func testPreExistingConfigFalseNegativesRemainTrackedSeparately() throws {
         try TestConfigHelper.withIsolatedGlobalConfig { _ in
             let config = TestConfigHelper.configWithAmbiguousAdvisories([.credential])
@@ -158,11 +158,8 @@ final class KeyedCredentialCallTests: XCTestCase {
                 let raw = DetectionRules.scan(row.content, config: config).filter { $0.type == .credential }
                 let parsed = try row.matches(config: config)
                 XCTAssertEqual(raw.count, 0, row.name + ": pre-existing raw false negative")
-                let expected = ["yaml", "yml", "properties"].contains(row.ext) ? 1 : 0
-                XCTAssertEqual(parsed.count, expected, row.name + ": baseline file Credential count")
-                if expected == 1 {
-                    XCTAssertEqual(parsed.first?.effectiveSeverity, .critical, row.name + ": file severity")
-                }
+                XCTAssertEqual(parsed.count, 1, row.name + ": file Credential count")
+                XCTAssertEqual(parsed.first?.effectiveSeverity, .critical, row.name + ": file severity")
             }
         }
     }

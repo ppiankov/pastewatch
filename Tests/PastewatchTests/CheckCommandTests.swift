@@ -304,17 +304,44 @@ final class CheckCommandTests: XCTestCase {
     }
 
     // WO-637: argv rejection occurs before configuration access and never echoes the refused value.
+    // WO-717@v2: only the root CLI can render parser refusals after removing the positional catch-all.
     func testPositionalValuesAreRefusedWithoutEcho() throws {
         try withFixture { root, _ in
             for arguments in [[custom()], ["--", custom()], ["--unknown-" + custom()]] {
-                var command = try Check.parse(arguments)
-                let result = try capture(root: root, input: Data()) { try command.run() }
+                let result = try runCheck(arguments, root: root)
                 XCTAssertEqual(result.exitCode, 64)
                 XCTAssertTrue(result.stderr.contains("shell history"))
                 XCTAssertTrue(result.stderr.contains("ps"))
                 XCTAssertFalse(result.stderr.contains(custom()))
                 XCTAssertTrue(result.stdout.isEmpty)
             }
+        }
+    }
+
+    // WO-717@v2: both standard help flags must reach ArgumentParser instead of the positional refusal.
+    func testCheckHelpFlagsPrintUsage() throws {
+        try withFixture { root, _ in
+            for flag in ["--help", "-h"] {
+                let result = try runCheck([flag], root: root)
+                XCTAssertEqual(result.exitCode, 0, "check \(flag) exit code")
+                XCTAssertTrue(result.stdout.contains("--file"), "check help lists the file option")
+                XCTAssertTrue(result.stdout.contains("--json"), "check help lists the JSON option")
+                XCTAssertTrue(result.stderr.isEmpty, "check help has no stderr")
+            }
+        }
+    }
+
+    // WO-717@v2: parser errors must keep the exact private refusal without echoing a synthetic positional value.
+    func testPositionalParserFailureUsesPrivateRefusal() throws {
+        try withFixture { root, _ in
+            let value = custom()
+            let result = try runCheck([value], root: root)
+            let refusal = "Refusing positional values: secrets in arguments enter shell history and are visible in ps. Use stdin or --file.\n"
+            XCTAssertEqual(result.exitCode, 64)
+            XCTAssertTrue(result.stderr == refusal, "check must retain the exact private refusal")
+            XCTAssertFalse(result.stdout.contains(value))
+            XCTAssertFalse(result.stderr.contains(value))
+            XCTAssertTrue(result.stdout.isEmpty)
         }
     }
 
@@ -432,6 +459,42 @@ final class CheckCommandTests: XCTestCase {
         let stdout: String
         let stderr: String
         let exitCode: Int32
+    }
+
+    // WO-717@v2: subprocess dispatch exercises the root sanitizer with isolated policy and private file-backed output.
+    private func runCheck(_ arguments: [String], root: URL) throws -> Output {
+        let binary = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".build/debug/PastewatchCLI")
+        let outputURL = root.appendingPathComponent("check-cli-stdout.txt")
+        let errorURL = root.appendingPathComponent("check-cli-stderr.txt")
+        try Data().write(to: outputURL)
+        try Data().write(to: errorURL)
+        let output = try FileHandle(forWritingTo: outputURL)
+        let errors = try FileHandle(forWritingTo: errorURL)
+        defer { output.closeFile(); errors.closeFile() }
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = ["check"] + arguments
+        process.currentDirectoryURL = root
+        process.environment = TestConfigHelper.subprocessEnvironment()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = errors
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        try process.run()
+        // WO-717@v2: a parser regression must fail within a bounded wait instead of hanging the test runner.
+        let commandTimeout: TimeInterval = 10
+        let terminationTimeout: TimeInterval = 5
+        guard exited.wait(timeout: .now() + commandTimeout) == .success else {
+            kill(process.processIdentifier, SIGKILL)
+            XCTAssertEqual(exited.wait(timeout: .now() + terminationTimeout), .success, "check subprocess did not terminate")
+            throw NSError(domain: "CheckCommandTests", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "check subprocess exceeded its bounded wait"])
+        }
+        XCTAssertEqual(process.terminationReason, .exit, "check subprocess must exit normally")
+        return Output(stdout: try String(contentsOf: outputURL, encoding: .utf8),
+                      stderr: try String(contentsOf: errorURL, encoding: .utf8), exitCode: process.terminationStatus)
     }
 
     // WO-637: real command I/O can be exercised in-process with the scoped config seam.

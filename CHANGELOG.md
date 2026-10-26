@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+<!-- WO-717@v2: help flags belong to the parser while validation failures keep their private refusal. -->
+- Let `check --help` and `check -h` print help while retaining the positional-value refusal and exit code without echoing rejected input. (WO-717)
+<!-- WO-689@v2: file context distinguishes unquoted config values from source references. -->
+- Report unquoted end-of-line dotted and call-shaped Credential values in configuration files, preserving source-code and pathless exclusions and advisory-only behaviour. (WO-689)
 <!-- WO-703@v2: external process metadata cannot prove a running server's executable freshness. -->
 - Report running MCP servers as executable freshness unverified in doctor, retaining process details and the server's reconnect remedy without claiming a server is fresh. (WO-703)
 <!-- WO-730@v2: kernel-held executable identity can establish replacement evidence but never freshness. -->

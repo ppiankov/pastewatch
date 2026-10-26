@@ -40,6 +40,11 @@ struct PastewatchCLI: ParsableCommand {
                 FileHandle.standardError.write(Data("Invalid suggest-rule arguments. Use --file with --line, or --stdin. Values are never accepted as arguments. Run suggest-rule --help.\n".utf8))
                 exit(withError: ExitCode(64))
             }
+            // WO-717@v2: parser validation must keep the existing refusal without echoing a rejected check value.
+            if arguments.first == "check", exitCode(for: error) == .validationFailure {
+                FileHandle.standardError.write(Data("Refusing positional values: secrets in arguments enter shell history and are visible in ps. Use stdin or --file.\n".utf8))
+                exit(withError: ExitCode(64))
+            }
             if let name = arguments.first, ["read", "edit"].contains(name), exitCode(for: error) == .validationFailure {
                 FileHandle.standardError.write(Data("Invalid read/edit arguments. Use read --help or edit --help. No value was printed.\n".utf8))
                 exit(withError: ExitCode(2))
