@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.2] - 2026-10-26
+
 ### Fixed
 <!-- WO-717@v2: help flags belong to the parser while validation failures keep their private refusal. -->
 - Let `check --help` and `check -h` print help while retaining the positional-value refusal and exit code without echoing rejected input. (WO-717)
