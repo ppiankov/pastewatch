@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+<!-- WO-703@v2: external process metadata cannot prove a running server's executable freshness. -->
+- Report running MCP servers as executable freshness unverified in doctor, retaining process details and the server's reconnect remedy without claiming a server is fresh. (WO-703)
+<!-- WO-730@v2: kernel-held executable identity can establish replacement evidence but never freshness. -->
+- Report observed stale MCP servers in doctor from kernel-held executable identity evidence when their invocation path is missing or identifies a different inode on the same device, using the kernel-recorded exec path on macOS and absolute `argv[0]` on Linux while leaving unverifiable processes unverified. (WO-730)
+
 ## [0.44.1] - 2026-10-24
 
 ### Security

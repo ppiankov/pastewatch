@@ -9,11 +9,10 @@ struct CheckResult {
     let detail: String
 }
 
-// WO-671@v2: process age and optional reported version identify sessions that survived an upgrade.
+// WO-703@v2: process metadata cannot establish the executable identity held by a running server.
 struct MCPProcessSnapshot {
     let pid: Int
     let startedAt: Date?
-    var serverVersion: String?
     var minimumSeverity = "high (default)"
     var auditLog = "none"
 }
@@ -404,10 +403,11 @@ struct Doctor: ParsableCommand {
         }
     }
 
-    // WO-671@v2: injected process and clock snapshots exercise the production stale-session diagnosis.
+    // WO-730@v2: executable observations can establish staleness, but never a fresh server verdict.
     func checkMCPProcesses(
         processList: (() throws -> [MCPProcessSnapshot])? = nil,
-        binaryModifiedAt: () -> Date? = Doctor.installedBinaryModificationDate,
+        // WO-730@v2: identity evidence can be supplied independently of a fixture process inventory.
+        identityReader: (any RunningExecutableIdentityReading)? = nil,
         clock: () -> Date = { Date() }
     ) -> [CheckResult] {
         do {
@@ -415,41 +415,50 @@ struct Doctor: ParsableCommand {
             guard !processes.isEmpty else {
                 return [CheckResult(check: "mcp", status: "info", detail: "no MCP server processes found")]
             }
-            let modifiedAt = binaryModifiedAt()
+            // WO-703@v2: timestamps remain age metadata, not evidence about an executable replacement.
             let now = clock()
-            let rows = processes.map { checkMCPProcess($0, binaryModifiedAt: modifiedAt, now: now) }
-            let status = rows.contains { $0.status == "warn" } ? "warn" : "ok"
-            return [CheckResult(check: "mcp", status: status, detail: "\(processes.count) running")] + rows
+            // WO-730@v2: injected process lists need their own identity evidence, not unrelated host PIDs.
+            var reader = identityReader
+            if reader == nil, processList == nil { reader = SystemRunningExecutableIdentityReader() }
+            let rows = processes.map { checkMCPProcess($0, identityReader: reader, now: now) }
+            let staleCount = rows.filter { $0.status == "warn" }.count
+            let detail = staleCount > 0 ? "\(processes.count) running; \(staleCount) stale (observed)" :
+                "\(processes.count) running; freshness unverified"
+            return [CheckResult(check: "mcp", status: staleCount > 0 ? "warn" : "info", detail: detail)] + rows
         } catch {
             return [CheckResult(check: "mcp", status: "warn", detail: "unable to inspect MCP server processes")]
         }
     }
 
-    // WO-671@v2: warnings identify stale or unverifiable servers without probing their executable or stdin.
-    private func checkMCPProcess(_ snapshot: MCPProcessSnapshot, binaryModifiedAt: Date?, now: Date) -> CheckResult {
-        var detail = "PID \(snapshot.pid): min-severity=\(snapshot.minimumSeverity), audit-log=\(snapshot.auditLog)"
-        var reasons: [String] = []
-        if let version = snapshot.serverVersion, version != AppVersion.current {
-            reasons.append("server version \(version) differs from installed \(AppVersion.current)")
-        }
+    // WO-730@v2: positive OS evidence can report staleness, but no observation establishes freshness.
+    private func checkMCPProcess(_ snapshot: MCPProcessSnapshot, identityReader: (any RunningExecutableIdentityReading)?,
+                                 now: Date) -> CheckResult {
+        let stale = identityReader.map { isObservedStale(pid: snapshot.pid, reader: $0) } ?? false
+        let freshness = stale ? "stale (observed)" : "executable freshness unverified"
+        var detail = "PID \(snapshot.pid): running; \(freshness); " +
+            "min-severity=\(snapshot.minimumSeverity), audit-log=\(snapshot.auditLog)"
         if let startedAt = snapshot.startedAt {
             detail += ", age-seconds=\(Int(max(0, now.timeIntervalSince(startedAt))))"
-            if let binaryModifiedAt, startedAt < binaryModifiedAt {
-                reasons.append("started before the installed binary was updated")
-            }
-        } else if snapshot.serverVersion == nil {
-            reasons.append("server start time and version are unavailable; freshness cannot be verified")
         }
-        guard !reasons.isEmpty else { return CheckResult(check: "mcp", status: "info", detail: detail) }
-        detail += "; " + reasons.joined(separator: "; ") + "; reconnect MCP or restart the agent session"
-        return CheckResult(check: "mcp", status: "warn", detail: detail)
+        detail += "; the server checks its own executable on every tool call and refuses if it was replaced; " +
+            "reconnect MCP or restart the agent session when it refuses"
+        // WO-730@v2: unverified rows never become ok, and only observed stale rows warn.
+        return CheckResult(check: "mcp", status: stale ? "warn" : "info", detail: detail)
     }
 
-    // WO-671@v2: compare process start time with the installed target, not a Homebrew symlink timestamp.
-    private static func installedBinaryModificationDate() -> Date? {
-        guard let argument = ProcessInfo.processInfo.arguments.first else { return nil }
-        let path = URL(fileURLWithPath: argument).resolvingSymlinksInPath().path
-        return (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+    // WO-730@v2: inode comparisons are meaningful only on the same device; missing paths are independent evidence.
+    private func isObservedStale(pid: Int, reader: any RunningExecutableIdentityReading) -> Bool {
+        guard let pid = Int32(exactly: pid),
+              case .identified(let inode, let device) = reader.runningIdentity(pid: pid),
+              let path = reader.invocationPath(pid: pid), path.hasPrefix("/") else { return false }
+        do {
+            let current = try reader.fileIdentity(at: path)
+            return current.device == device && current.inode != inode
+        } catch let error as POSIXError {
+            return error.code == .ENOENT || error.code == .ENOTDIR
+        } catch {
+            return false
+        }
     }
 
     // WO-671@v2: one process snapshot supplies real start times on Darwin and Linux without running old binaries.
