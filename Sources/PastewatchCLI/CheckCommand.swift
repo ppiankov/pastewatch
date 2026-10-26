@@ -19,15 +19,9 @@ struct Check: ParsableCommand {
     @Flag(name: .long, help: "Output metadata as JSON")
     var json = false
 
-    @Argument(parsing: .captureForPassthrough, help: .hidden)
-    var rejectedValues: [String] = []
-
+    // WO-717@v2: let ArgumentParser handle help while the root sanitizes positional validation failures.
     // WO-637: generic errors never pass parser, path or scanner messages containing input to stderr.
     mutating func run() throws {
-        guard rejectedValues.isEmpty else {
-            Self.writeError("Refusing positional values: secrets in arguments enter shell history and are visible in ps. Use stdin or --file.")
-            throw ExitCode(64)
-        }
         try run(explanation: ConfigExplanation())
     }
 
