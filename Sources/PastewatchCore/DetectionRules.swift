@@ -62,6 +62,12 @@ public enum ScanInputTextError: LocalizedError, Equatable {
     }
 }
 
+// WO-689@v2: only file-aware config scans may reinterpret end-of-line references as stored values.
+public enum CredentialFileFormat {
+    case configuration
+    case source
+}
+
 /// Deterministic detection rules for sensitive data.
 /// No ML. No confidence scores. No guessing.
 ///
@@ -708,9 +714,12 @@ public struct DetectionRules {
         return false
     }
 
+    // WO-689@v2: pathless callers retain the existing reference exclusions by default.
     /// Scan content for sensitive data.
     /// Returns all matches found.
-    public static func scan(_ content: String, config: PastewatchConfig) -> [DetectedMatch] {
+    public static func scan(
+        _ content: String, config: PastewatchConfig, fileFormat: CredentialFileFormat? = nil
+    ) -> [DetectedMatch] {
         var matches: [DetectedMatch] = []
         var matchedRanges = ClaimedRanges()
 
@@ -723,7 +732,8 @@ public struct DetectionRules {
         scanSourcedGenericProviderTokens(content, matches: &matches, matchedRanges: &matchedRanges)
 
         // Scan with regex rules
-        scanWithRegexRules(content, config: config, matches: &matches, matchedRanges: &matchedRanges)
+        scanWithRegexRules(content, config: config, matches: &matches, matchedRanges: &matchedRanges,
+                           fileFormat: fileFormat)
 
         // Second pass: entropy-based detection (opt-in)
         scanEntropyBased(content, config: config, matches: &matches, matchedRanges: &matchedRanges)
@@ -745,12 +755,14 @@ public struct DetectionRules {
     // WO-626: apply legacy receiver discrimination before claiming an intrinsic token range.
     // WO-652@v2: retain following declaration syntax for raw colon-keyword validation.
     // WO-683@v1: Phone values and metadata exclude separators outside the last digit.
+    // WO-689@v2: format evidence reaches only keyword Credential validation, not other detector families.
     /// Scan content with regex rules.
     private static func scanWithRegexRules(
         _ content: String,
         config: PastewatchConfig,
         matches: inout [DetectedMatch],
-        matchedRanges: inout ClaimedRanges
+        matchedRanges: inout ClaimedRanges,
+        fileFormat: CredentialFileFormat?
     ) {
         for (type, regex) in rules {
             guard config.isTypeEnabled(type) else { continue }
@@ -776,7 +788,7 @@ public struct DetectionRules {
                 // WO-652@v2: structured key-aware values do not pass through declaration discrimination.
                 guard isValidMatch(value, type: type, config: config,
                                    following: content[range.upperBound...],
-                                   preceding: content[..<range.lowerBound]) else { continue }
+                                   preceding: content[..<range.lowerBound], fileFormat: fileFormat) else { continue }
 
                 // WO-626: only unquoted legacy identifier expressions are excluded; modern tokens stay intrinsic.
                 if type == .vaultToken,
@@ -1561,22 +1573,24 @@ public struct DetectionRules {
         }
     }
 
+    // WO-689@v2: carry optional file evidence through both built-in and custom-rule scan paths.
     /// WO-126: scan file IO while preserving configured shared-pattern load diagnostics.
     public static func scanFileIOResult(
         _ content: String,
         config: PastewatchConfig,
-        customRules: [CustomRule] = []
+        customRules: [CustomRule] = [],
+        fileFormat: CredentialFileFormat? = nil
     ) -> FileIOScanResult {
         let sharedRuleSet = SharedSecretPatternSource.fileIORuleSet(for: config)
         let fileIORules = sharedRuleSet.rules + customRules
         guard !fileIORules.isEmpty else {
             return FileIOScanResult(
-                matches: scan(content, config: config),
+                matches: scan(content, config: config, fileFormat: fileFormat),
                 sharedPatternErrors: sharedRuleSet.errors
             )
         }
         return FileIOScanResult(
-            matches: scan(content, config: config, customRules: fileIORules),
+            matches: scan(content, config: config, customRules: fileIORules, fileFormat: fileFormat),
             sharedPatternErrors: sharedRuleSet.errors
         )
     }
@@ -1591,15 +1605,17 @@ public struct DetectionRules {
         }
     }
 
+    // WO-689@v2: callers without file evidence keep their current behaviour through the nil default.
     /// WO-126: fail closed on configured shared pattern load errors.
     public static func scanFileIOOrThrow(
         _ content: String,
         config: PastewatchConfig,
         customRules: [CustomRule] = [],
-        limits: ScanInputLimits = .current()
+        limits: ScanInputLimits = .current(),
+        fileFormat: CredentialFileFormat? = nil
     ) throws -> [DetectedMatch] {
         try validateFileInput(content, limits: limits)
-        let result = scanFileIOResult(content, config: config, customRules: customRules)
+        let result = scanFileIOResult(content, config: config, customRules: customRules, fileFormat: fileFormat)
         guard !result.hasSharedPatternErrors else {
             throw sharedPatternLoadError(from: result.sharedPatternErrors)
         }
@@ -1622,13 +1638,15 @@ public struct DetectionRules {
     }
 
     // WO-478: malformed container evidence overrides overlapping mutation rules.
+    // WO-689@v2: explicit custom rules do not erase the file context of built-in keyword findings.
     /// Scan with allowlist filtering and custom rules.
     public static func scan(
         _ content: String,
         config: PastewatchConfig,
         allowlist: Allowlist = Allowlist(),
         customRules: [CustomRule] = [],
-        knownSecretValues: Set<String> = []
+        knownSecretValues: Set<String> = [],
+        fileFormat: CredentialFileFormat? = nil
     ) -> [DetectedMatch] {
         var matches: [DetectedMatch] = []
         var matchedRanges = ClaimedRanges()
@@ -1681,7 +1699,7 @@ public struct DetectionRules {
             }
         }
 
-        for match in scan(content, config: config) {
+        for match in scan(content, config: config, fileFormat: fileFormat) {
             // WO-478: malformed private-key evidence overrides overlapping custom
             // matches so malformed input cannot be reported as successful mutation.
             if match.advisory != nil {
@@ -1757,10 +1775,11 @@ public struct DetectionRules {
 
     // WO-661@v2: Phone validation also receives context to distinguish slices of UUID identifiers.
     // WO-652@v2: only the raw Credential rule needs the candidate's following declaration syntax.
+    // WO-689@v2: other validators ignore the file-format evidence used for keyword references.
     /// Additional validation for specific types.
     private static func isValidMatch(
         _ value: String, type: SensitiveDataType, config: PastewatchConfig,
-        following: Substring? = nil, preceding: Substring? = nil
+        following: Substring? = nil, preceding: Substring? = nil, fileFormat: CredentialFileFormat? = nil
     ) -> Bool {
         switch type {
         case .ipAddress:   return isValidIP(value, config: config)
@@ -1772,7 +1791,7 @@ public struct DetectionRules {
         case .filePath:    return isValidFilePath(value)
         case .uuid:        return isValidUUID(value)
         // WO-652@v2: type references are excluded before the shared value-only validator.
-        case .credential:  return isValidCredential(value, following: following, preceding: preceding)
+        case .credential:  return isValidCredential(value, following: following, preceding: preceding, fileFormat: fileFormat)
         default:           return true
         }
     }
@@ -1780,10 +1799,11 @@ public struct DetectionRules {
     // WO-668@v1: quote syntax separates literal credential values from assigned code expressions.
     // WO-651@v2: an escape-terminated source value excludes its unmatched opening quote before validation.
     // WO-652@v2: declarations carry types rather than assigned values, without changing parsed config values.
+    // WO-689@v2: unquoted config values at end of line are not evidence of a source reference.
     /// Validate credential key=value matches.
     /// Rejects common English words, documentation labels, and placeholders.
     private static func isValidCredential(
-        _ fullMatch: String, following: Substring?, preceding: Substring?
+        _ fullMatch: String, following: Substring?, preceding: Substring?, fileFormat: CredentialFileFormat?
     ) -> Bool {
         // Extract just the value part (after = or :)
         guard let separatorRange = fullMatch.range(of: #"(?::=|[=:])\s*"#, options: .regularExpression) else {
@@ -1818,7 +1838,10 @@ public struct DetectionRules {
         // WO-390@v2: source assignments and schema labels can carry code references,
         // while values with deterministic secret evidence must remain detectable.
         // WO-668@v1: stripping quotes must not turn a real literal into a source reference.
-        if !isQuoted && isLikelyStructFieldReference(key: key, separator: separator, value: value) {
+        // WO-689@v2: keep every earlier exclusion and bypass only WO-390 with explicit config and end-of-line evidence.
+        let isConfigLineValue = fileFormat == .configuration
+            && (following?.prefix { !$0.isNewline }.allSatisfy { $0.isWhitespace } ?? true)
+        if !isQuoted && !isConfigLineValue && isLikelyStructFieldReference(key: key, separator: separator, value: value) {
             return false
         }
 

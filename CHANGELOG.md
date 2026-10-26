@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+<!-- WO-689@v2: file context distinguishes unquoted config values from source references. -->
+- Report unquoted end-of-line dotted and call-shaped Credential values in configuration files, preserving source-code and pathless exclusions and advisory-only behaviour. (WO-689)
 <!-- WO-703@v2: external process metadata cannot prove a running server's executable freshness. -->
 - Report running MCP servers as executable freshness unverified in doctor, retaining process details and the server's reconnect remedy without claiming a server is fresh. (WO-703)
 <!-- WO-730@v2: kernel-held executable identity can establish replacement evidence but never freshness. -->
