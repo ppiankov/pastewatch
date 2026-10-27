@@ -23,14 +23,17 @@ final class ReleaseWorkflowTests: XCTestCase {
     }
 
     // WO-520@v2: one run publishes assets before deriving and writing formula checksums.
-    func testReleasePublishesAssetsBeforeFormulaUpdate() throws {
+    // WO-731@v2: checksum and write assertions follow the logic extracted into the cask publisher.
+    func testReleasePublishesAssetsBeforeCaskUpdate() throws {
         let workflow = try source(".github/workflows/release.yml")
         let releaseIndex = try XCTUnwrap(workflow.range(of: "- name: Create Release")?.lowerBound)
-        let formulaIndex = try XCTUnwrap(workflow.range(of: "- name: Update Homebrew formula")?.lowerBound)
+        let caskIndex = try XCTUnwrap(workflow.range(of: "- name: Publish Homebrew cask")?.lowerBound)
 
-        XCTAssertLessThan(releaseIndex, formulaIndex)
-        XCTAssertTrue(workflow[formulaIndex...].contains("shasum -a 256 release/pastewatch-cli"))
-        XCTAssertTrue(workflow[formulaIndex...].contains("--method PUT"))
+        XCTAssertLessThan(releaseIndex, caskIndex)
+        XCTAssertTrue(workflow[caskIndex...].contains("run: bash scripts/publish-homebrew-cask.sh"))
+        let publisher = try source("scripts/publish-homebrew-cask.sh")
+        XCTAssertTrue(publisher.contains("hashlib.sha256()"))
+        XCTAssertTrue(publisher.contains("\"--method\", \"PUT\""))
     }
 
     // WO-528@v2: one source version must agree with every release-facing metadata surface.
