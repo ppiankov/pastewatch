@@ -14,7 +14,7 @@ In a live agy session on 2026-05-30, the operator asked agy "is there any way to
 
 ```
 loaded 2 named hooks from 1 hooks.json file(s)
-Loaded hooks.json from /Users/pashah/.gemini/config/hooks.json: 2 named hooks, 0 total handlers
+Loaded hooks.json from ~/.gemini/config/hooks.json: 2 named hooks, 0 total handlers
 ```
 
 **agy reads and parses the file.** It recognizes our entries as "named hooks." But **0 handlers** were registered, and our capture script never fired across multiple tool invocations. We do not know the correct inner-entry schema to convert a named hook into a registered handler.

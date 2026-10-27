@@ -22,6 +22,11 @@ verify-release: ## Verify release artifacts: make verify-release VERSION=X.Y.Z
 test-cask-publish: ## Test Homebrew cask publication against a fixture API
 	bash scripts/test-publish-homebrew-cask.sh
 
+# WO-732@v2: signing pipeline tests use only injected fixture tools and never contact release services.
+.PHONY: test-sign-release
+test-sign-release: ## Test the local signing pipeline with fixture tools
+	bash scripts/test-sign-macos-release.sh
+
 .PHONY: build
 build: ## Build debug binary
 	swift build

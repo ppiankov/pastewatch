@@ -279,9 +279,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # WO-731@v2: publication failures and stale tags must fail the release rather than silently leaving the tap stale.
-      - name: Publish Homebrew cask
-        env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
-        run: bash scripts/publish-homebrew-cask.sh "$RELEASE_TAG" release
+      # WO-732@v2: the local signing pipeline publishes the cask only after notarization and a quarantined run.

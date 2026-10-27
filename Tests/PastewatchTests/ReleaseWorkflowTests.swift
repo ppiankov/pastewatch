@@ -25,15 +25,15 @@ final class ReleaseWorkflowTests: XCTestCase {
     // WO-520@v2: one run publishes assets before deriving and writing formula checksums.
     // WO-731@v2: checksum and write assertions follow the logic extracted into the cask publisher.
     func testReleasePublishesAssetsBeforeCaskUpdate() throws {
+        // WO-732@v2: only the local signing path may publish the cask after its asset upload.
         let workflow = try source(".github/workflows/release.yml")
-        let releaseIndex = try XCTUnwrap(workflow.range(of: "- name: Create Release")?.lowerBound)
-        let caskIndex = try XCTUnwrap(workflow.range(of: "- name: Publish Homebrew cask")?.lowerBound)
-
-        XCTAssertLessThan(releaseIndex, caskIndex)
-        XCTAssertTrue(workflow[caskIndex...].contains("run: bash scripts/publish-homebrew-cask.sh"))
-        let publisher = try source("scripts/publish-homebrew-cask.sh")
-        XCTAssertTrue(publisher.contains("hashlib.sha256()"))
-        XCTAssertTrue(publisher.contains("\"--method\", \"PUT\""))
+        XCTAssertFalse(workflow.contains("Publish Homebrew cask"))
+        XCTAssertFalse(workflow.contains("publish-homebrew-cask.sh"))
+        XCTAssertFalse(workflow.contains("HOMEBREW_TAP_TOKEN"))
+        let signer = try source("scripts/sign-macos-release.sh")
+        let uploadIndex = try XCTUnwrap(signer.range(of: "\"release\", \"upload\"")?.lowerBound)
+        let publishIndex = try XCTUnwrap(signer.range(of: "run_script(\"PUBLISHER\",")?.lowerBound)
+        XCTAssertLessThan(uploadIndex, publishIndex)
     }
 
     // WO-528@v2: one source version must agree with every release-facing metadata surface.

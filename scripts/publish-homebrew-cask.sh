@@ -114,7 +114,7 @@ def cask_metadata(source):
     return version, digests
 
 
-# WO-731@v2: naked containers preserve the existing raw asset names while binary targets keep one installed command.
+# WO-732@v2: current casks omit deprecated URL parameters while retaining the existing raw assets and binary targets.
 def render_cask(version, digests):
     return f'''cask "pastewatch" do
   version "{version}"
@@ -122,8 +122,7 @@ def render_cask(version, digests):
   on_macos do
     sha256 "{digests[0]}"
 
-    url "{RELEASE_BASE}/v#{{version}}/pastewatch-cli",
-        verified: "github.com/ppiankov/pastewatch/"
+    url "{RELEASE_BASE}/v#{{version}}/pastewatch-cli"
   end
   on_macos do
     binary "pastewatch-cli", target: "pastewatch-cli"
@@ -131,13 +130,11 @@ def render_cask(version, digests):
   on_linux do
     on_arm do
       sha256 "{digests[2]}"
-      url "{RELEASE_BASE}/v#{{version}}/pastewatch-cli-linux-arm64",
-          verified: "github.com/ppiankov/pastewatch/"
+      url "{RELEASE_BASE}/v#{{version}}/pastewatch-cli-linux-arm64"
     end
     on_intel do
       sha256 "{digests[1]}"
-      url "{RELEASE_BASE}/v#{{version}}/pastewatch-cli-linux-amd64",
-          verified: "github.com/ppiankov/pastewatch/"
+      url "{RELEASE_BASE}/v#{{version}}/pastewatch-cli-linux-amd64"
     end
   end
   on_linux do
