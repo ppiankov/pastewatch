@@ -107,9 +107,10 @@ jobs:
         with:
           swift-version: "5.9"
 
+      # WO-733@v1: shipped Linux binaries must carry their Swift runtime instead of requiring a toolchain.
       - name: Build CLI
         run: |
-          swift build -c release --product PastewatchCLI
+          swift build -c release --product PastewatchCLI --static-swift-stdlib
           mkdir -p release
           cp .build/release/PastewatchCLI release/pastewatch-cli-linux-amd64
 
@@ -137,9 +138,10 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.ref }}
 
+      # WO-733@v1: arm64 needs the same standalone Swift runtime as amd64.
       - name: Build CLI
         run: |
-          swift build -c release --product PastewatchCLI
+          swift build -c release --product PastewatchCLI --static-swift-stdlib
           mkdir -p release
           cp .build/release/PastewatchCLI release/pastewatch-cli-linux-arm64
 
@@ -154,10 +156,61 @@ jobs:
           name: linux-arm64-release
           path: release/
 
+  # WO-733@v1: a plain Debian host must accept the amd64 artifact before release publication.
+  check-linux:
+    name: Check Linux Release (amd64)
+    runs-on: ubuntu-22.04
+    needs: [resolve, build-linux]
+    container: debian:bookworm-slim
+    steps:
+      - name: Install runtime dependency
+        run: apt-get update -qq && apt-get install -y -qq libcurl4
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-release
+          path: release
+
+      - name: Check CLI startup without Swift
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          chmod +x release/pastewatch-cli-linux-amd64
+          actual=$(./release/pastewatch-cli-linux-amd64 version)
+          test "$actual" = "pastewatch-cli ${RELEASE_TAG#v}"
+          printf '%s\n' "$actual"
+
+  # WO-733@v1: arm64 startup is checked on its own native host, outside the Swift build container.
+  check-linux-arm64:
+    name: Check Linux Release (arm64)
+    runs-on: ubuntu-22.04-arm
+    needs: [resolve, build-linux-arm64]
+    container: debian:bookworm-slim
+    steps:
+      - name: Install runtime dependency
+        run: apt-get update -qq && apt-get install -y -qq libcurl4
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-arm64-release
+          path: release
+
+      - name: Check CLI startup without Swift
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          chmod +x release/pastewatch-cli-linux-arm64
+          actual=$(./release/pastewatch-cli-linux-arm64 version)
+          test "$actual" = "pastewatch-cli ${RELEASE_TAG#v}"
+          printf '%s\n' "$actual"
+
   build:
     name: Build Release
     runs-on: macos-14
-    needs: [resolve, test, build-linux, build-linux-arm64]
+    # WO-733@v1: creating the GitHub release must wait for both standalone startup proofs.
+    needs: [resolve, test, build-linux, build-linux-arm64, check-linux, check-linux-arm64]
     steps:
       - uses: actions/checkout@v7
         with:

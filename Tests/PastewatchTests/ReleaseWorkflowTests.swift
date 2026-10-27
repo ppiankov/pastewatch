@@ -36,6 +36,37 @@ final class ReleaseWorkflowTests: XCTestCase {
         XCTAssertLessThan(uploadIndex, publishIndex)
     }
 
+    // WO-733@v1: both release architectures must prove their runtime independence before publication.
+    func testLinuxReleasesHaveStandaloneRuntimeChecks() throws {
+        let workflow = try source(".github/workflows/release.yml")
+        let command = "swift build -c release --product PastewatchCLI --static-swift-stdlib"
+        XCTAssertEqual(occurrences(of: command, in: workflow), 2)
+        XCTAssertEqual(occurrences(of: "container: debian:bookworm-slim", in: workflow), 2)
+        XCTAssertEqual(occurrences(of: "apt-get install -y -qq libcurl4", in: workflow), 2)
+        XCTAssertTrue(workflow.contains("  check-linux:\n"))
+        XCTAssertTrue(workflow.contains("  check-linux-arm64:\n"))
+        XCTAssertTrue(workflow.contains("actual=$(./release/pastewatch-cli-linux-amd64 version)"))
+        XCTAssertTrue(workflow.contains("actual=$(./release/pastewatch-cli-linux-arm64 version)"))
+        XCTAssertTrue(workflow.contains(
+            "needs: [resolve, test, build-linux, build-linux-arm64, check-linux, check-linux-arm64]"
+        ))
+        XCTAssertEqual(occurrences(
+            of: #"test "$actual" = "pastewatch-cli ${RELEASE_TAG#v}""#, in: workflow
+        ), 2)
+    }
+
+    // WO-733@v1: PR and tagging gates must observe a standalone CLI outside the Swift toolchain.
+    func testLinuxCIHasStandaloneRuntimeCheck() throws {
+        let workflow = try source(".github/workflows/ci.yml")
+        XCTAssertTrue(workflow.contains("swift build -c release --product PastewatchCLI --static-swift-stdlib"))
+        XCTAssertTrue(workflow.contains("container: debian:bookworm-slim"))
+        XCTAssertTrue(workflow.contains("apt-get install -y -qq libcurl4"))
+        XCTAssertTrue(workflow.contains("actual=$(./release/PastewatchCLI version)"))
+        XCTAssertTrue(workflow.contains(#"test "$actual" = "pastewatch-cli $CLI_VERSION""#))
+        XCTAssertTrue(workflow.contains("CLI_VERSION: ${{ needs.build-linux.outputs.version }}"))
+        XCTAssertTrue(workflow.contains("needs: [build, build-linux, check-linux, lint, audit-extension]"))
+    }
+
     // WO-528@v2: one source version must agree with every release-facing metadata surface.
     func testReleaseMetadataMatchesSourceVersion() throws {
         let versionSource = try source("Sources/PastewatchCore/Version.swift")
