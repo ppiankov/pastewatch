@@ -17,6 +17,11 @@ bump: ## Bump version: make bump VERSION=X.Y.Z
 verify-release: ## Verify release artifacts: make verify-release VERSION=X.Y.Z
 	bash scripts/verify-release.sh "$(VERSION)"
 
+# WO-731@v2: the release publisher's failure and stale-write paths run without a real tap.
+.PHONY: test-cask-publish
+test-cask-publish: ## Test Homebrew cask publication against a fixture API
+	bash scripts/test-publish-homebrew-cask.sh
+
 .PHONY: build
 build: ## Build debug binary
 	swift build

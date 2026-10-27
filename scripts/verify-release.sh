@@ -87,24 +87,20 @@ for asset in "${assets[@]}"; do
     printf 'PASS checksum %s %s\n' "$asset" "$actual"
 done
 
-# WO-693@v1: bind each formula checksum to its exact platform URL, not an unordered set of digests.
-gh api 'repos/ppiankov/homebrew-tap/contents/Formula/pastewatch.rb?ref=main' \
-    -H 'Accept: application/vnd.github.raw+json' > "$scratch/formula.rb" 2>/dev/null || fail 'formula download'
-awk -v expected="$version" '
-    $1 == "version" { split($0, fields, "\""); count++; valid = fields[2] == expected }
-    END { exit !(count == 1 && valid) }
-' "$scratch/formula.rb" || fail 'formula version'
-printf 'PASS formula version %s\n' "$version"
+# WO-731@v2: inspect the published cask without executing tap Ruby, using the publisher's platform-aware parser.
+gh api --method GET 'repos/ppiankov/homebrew-tap/contents/Casks/pastewatch.rb?ref=main' \
+    -H 'Accept: application/vnd.github.raw+json' > "$scratch/cask.rb" 2>/dev/null || fail 'cask download'
+metadata=$(bash "$(dirname "$0")/publish-homebrew-cask.sh" --metadata "$scratch/cask.rb" 2>/dev/null) \
+    || fail 'cask metadata'
+IFS=$'\t' read -r cask_version cask_mac cask_amd64 cask_arm64 <<< "$metadata"
+[[ $cask_version == "$version" ]] || fail 'cask version'
+printf 'PASS cask version %s\n' "$version"
+cask_digests=("$cask_mac" "$cask_amd64" "$cask_arm64")
+# WO-731@v2: preserve per-asset checksum assertions rather than comparing an unordered digest set.
 for ((index = 0; index < ${#assets[@]}; index++)); do
     asset=${assets[index]}
-    awk -v expected_url="$download_url/$asset" -v expected_sha="${digests[index]}" '
-        $1 == "url" { split($0, fields, "\""); url = fields[2] }
-        $1 == "sha256" && url == expected_url {
-            split($0, fields, "\""); count++; valid = tolower(fields[2]) == expected_sha
-        }
-        END { exit !(count == 1 && valid) }
-    ' "$scratch/formula.rb" || fail "formula checksum $asset"
-    printf 'PASS formula checksum %s %s\n' "$asset" "${digests[index]}"
+    [[ ${cask_digests[index]} == "${digests[index]}" ]] || fail "cask checksum $asset"
+    printf 'PASS cask checksum %s %s\n' "$asset" "${digests[index]}"
 done
 
 # WO-693@v1: the downloaded macOS CLI must identify the requested version after its digest is verified.

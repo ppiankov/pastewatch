@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+<!-- WO-731@v2: publish a cross-platform CLI cask with fail-loud and stale-write-safe tap updates. -->
+- Publish `pastewatch-cli` as the `ppiankov/tap/pastewatch` Homebrew cask. Automatic migration requires a trusted cask and an existing Caskroom, so many formula users must migrate manually: `brew uninstall --formula pastewatch` then `brew install --cask ppiankov/tap/pastewatch`. (WO-731)
+
 ## [0.44.2] - 2026-10-26
 
 ### Fixed
