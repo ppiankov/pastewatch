@@ -2,7 +2,7 @@
 
 ## Current State
 
-**Stable, feature-complete - v0.45.0**
+**Stable, feature-complete - v0.45.1**
 
 Accepting compatibility, safety, and bug fixes only. No major new features planned.
 
