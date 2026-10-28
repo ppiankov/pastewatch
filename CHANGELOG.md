@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- WO-733@v1: Linux runtime independence is checked before binaries can be published. -->
-- Link the Swift runtime into Linux binaries so they no longer require a Swift toolchain; libcurl remains required and is present on Homebrew hosts. Check startup on plain Debian for both release architectures and in Linux PR CI. (WO-733)
+- Link the Swift runtime into Linux binaries so they no longer require a Swift toolchain; libcurl remains required and is present on Homebrew hosts. Check startup on plain Debian for both release architectures and in Linux PR CI. Static Linux builds install the libcurl development package on non-container runners. (WO-733)
 
 ## [0.45.0] - 2026-10-27
 

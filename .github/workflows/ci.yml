@@ -41,6 +41,10 @@ jobs:
       - name: Run Tests
         run: swift test
 
+      # WO-733@v1: bare runners need libcurl's development library for static FoundationNetworking linkage.
+      - name: Install static build dependency
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+
       # WO-733@v1: PRs produce the same standalone CLI that the release workflow ships.
       - name: Build standalone CLI
         id: standalone

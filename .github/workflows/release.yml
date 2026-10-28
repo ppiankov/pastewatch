@@ -107,6 +107,10 @@ jobs:
         with:
           swift-version: "5.9"
 
+      # WO-733@v1: bare runners need libcurl's development library for static FoundationNetworking linkage.
+      - name: Install static build dependency
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+
       # WO-733@v1: shipped Linux binaries must carry their Swift runtime instead of requiring a toolchain.
       - name: Build CLI
         run: |

@@ -67,6 +67,25 @@ final class ReleaseWorkflowTests: XCTestCase {
         XCTAssertTrue(workflow.contains("needs: [build, build-linux, check-linux, lint, audit-extension]"))
     }
 
+    // WO-733@v1: bare Linux runners need libcurl's development library before linking FoundationNetworking.
+    func testNonContainerLinuxBuildsInstallCurlBeforeStaticLinking() throws {
+        let workflows = [
+            (".github/workflows/ci.yml", "check-linux"),
+            (".github/workflows/release.yml", "build-linux-arm64")
+        ]
+        for (path, nextJob) in workflows {
+            let workflow = try source(path)
+            let jobStart = try XCTUnwrap(workflow.range(of: "\n  build-linux:\n")?.upperBound)
+            let jobEnd = try XCTUnwrap(workflow.range(of: "\n  \(nextJob):\n")?.lowerBound)
+            let job = workflow[jobStart..<jobEnd]
+            let installIndex = try XCTUnwrap(job.range(
+                of: "sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev"
+            )?.lowerBound, path)
+            let buildIndex = try XCTUnwrap(job.range(of: "--static-swift-stdlib")?.lowerBound, path)
+            XCTAssertLessThan(installIndex, buildIndex, path)
+        }
+    }
+
     // WO-528@v2: one source version must agree with every release-facing metadata surface.
     func testReleaseMetadataMatchesSourceVersion() throws {
         let versionSource = try source("Sources/PastewatchCore/Version.swift")
