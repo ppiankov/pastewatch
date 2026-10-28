@@ -9,6 +9,8 @@ fail() {
 }
 
 [[ $# -eq 1 && $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'version: expected X.Y.Z without v'
+# WO-732@v2: signature verification is an operator proof that requires the macOS codesign tool.
+[[ $(uname -s) == Darwin ]] || fail 'macOS is required for signature verification'
 version=$1
 tag="v$version"
 repository=ppiankov/pastewatch
@@ -102,6 +104,13 @@ for ((index = 0; index < ${#assets[@]}; index++)); do
     [[ ${cask_digests[index]} == "${digests[index]}" ]] || fail "cask checksum $asset"
     printf 'PASS cask checksum %s %s\n' "$asset" "${digests[index]}"
 done
+
+# WO-732@v2: matching checksums cannot prove that Gatekeeper accepts the macOS CLI's signing identity and runtime.
+signature=$(codesign -dvvv "$scratch/pastewatch-cli" 2>&1) || fail 'macOS binary signature details'
+[[ $signature == *"Authority=Developer ID Application:"* ]] || fail 'macOS binary Developer ID Application authority'
+runtime_flags='flags=0x[[:xdigit:]]+\(([^)]*,)?runtime(,|\))'
+[[ $signature =~ $runtime_flags ]] || fail 'macOS binary hardened runtime'
+printf 'PASS macOS binary Developer ID Application and runtime\n'
 
 # WO-693@v1: the downloaded macOS CLI must identify the requested version after its digest is verified.
 if [[ $(uname -s) == Darwin ]]; then

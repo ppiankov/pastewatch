@@ -25,15 +25,65 @@ final class ReleaseWorkflowTests: XCTestCase {
     // WO-520@v2: one run publishes assets before deriving and writing formula checksums.
     // WO-731@v2: checksum and write assertions follow the logic extracted into the cask publisher.
     func testReleasePublishesAssetsBeforeCaskUpdate() throws {
+        // WO-732@v2: only the local signing path may publish the cask after its asset upload.
         let workflow = try source(".github/workflows/release.yml")
-        let releaseIndex = try XCTUnwrap(workflow.range(of: "- name: Create Release")?.lowerBound)
-        let caskIndex = try XCTUnwrap(workflow.range(of: "- name: Publish Homebrew cask")?.lowerBound)
+        XCTAssertFalse(workflow.contains("Publish Homebrew cask"))
+        XCTAssertFalse(workflow.contains("publish-homebrew-cask.sh"))
+        XCTAssertFalse(workflow.contains("HOMEBREW_TAP_TOKEN"))
+        let signer = try source("scripts/sign-macos-release.sh")
+        let uploadIndex = try XCTUnwrap(signer.range(of: "\"release\", \"upload\"")?.lowerBound)
+        let publishIndex = try XCTUnwrap(signer.range(of: "run_script(\"PUBLISHER\",")?.lowerBound)
+        XCTAssertLessThan(uploadIndex, publishIndex)
+    }
 
-        XCTAssertLessThan(releaseIndex, caskIndex)
-        XCTAssertTrue(workflow[caskIndex...].contains("run: bash scripts/publish-homebrew-cask.sh"))
-        let publisher = try source("scripts/publish-homebrew-cask.sh")
-        XCTAssertTrue(publisher.contains("hashlib.sha256()"))
-        XCTAssertTrue(publisher.contains("\"--method\", \"PUT\""))
+    // WO-733@v1: both release architectures must prove their runtime independence before publication.
+    func testLinuxReleasesHaveStandaloneRuntimeChecks() throws {
+        let workflow = try source(".github/workflows/release.yml")
+        let command = "swift build -c release --product PastewatchCLI --static-swift-stdlib"
+        XCTAssertEqual(occurrences(of: command, in: workflow), 2)
+        XCTAssertEqual(occurrences(of: "container: debian:bookworm-slim", in: workflow), 2)
+        XCTAssertEqual(occurrences(of: "apt-get install -y -qq libcurl4", in: workflow), 2)
+        XCTAssertTrue(workflow.contains("  check-linux:\n"))
+        XCTAssertTrue(workflow.contains("  check-linux-arm64:\n"))
+        XCTAssertTrue(workflow.contains("actual=$(./release/pastewatch-cli-linux-amd64 version)"))
+        XCTAssertTrue(workflow.contains("actual=$(./release/pastewatch-cli-linux-arm64 version)"))
+        XCTAssertTrue(workflow.contains(
+            "needs: [resolve, test, build-linux, build-linux-arm64, check-linux, check-linux-arm64]"
+        ))
+        XCTAssertEqual(occurrences(
+            of: #"test "$actual" = "pastewatch-cli ${RELEASE_TAG#v}""#, in: workflow
+        ), 2)
+    }
+
+    // WO-733@v1: PR and tagging gates must observe a standalone CLI outside the Swift toolchain.
+    func testLinuxCIHasStandaloneRuntimeCheck() throws {
+        let workflow = try source(".github/workflows/ci.yml")
+        XCTAssertTrue(workflow.contains("swift build -c release --product PastewatchCLI --static-swift-stdlib"))
+        XCTAssertTrue(workflow.contains("container: debian:bookworm-slim"))
+        XCTAssertTrue(workflow.contains("apt-get install -y -qq libcurl4"))
+        XCTAssertTrue(workflow.contains("actual=$(./release/PastewatchCLI version)"))
+        XCTAssertTrue(workflow.contains(#"test "$actual" = "pastewatch-cli $CLI_VERSION""#))
+        XCTAssertTrue(workflow.contains("CLI_VERSION: ${{ needs.build-linux.outputs.version }}"))
+        XCTAssertTrue(workflow.contains("needs: [build, build-linux, check-linux, lint, audit-extension]"))
+    }
+
+    // WO-733@v1: bare Linux runners need libcurl's development library before linking FoundationNetworking.
+    func testNonContainerLinuxBuildsInstallCurlBeforeStaticLinking() throws {
+        let workflows = [
+            (".github/workflows/ci.yml", "check-linux"),
+            (".github/workflows/release.yml", "build-linux-arm64")
+        ]
+        for (path, nextJob) in workflows {
+            let workflow = try source(path)
+            let jobStart = try XCTUnwrap(workflow.range(of: "\n  build-linux:\n")?.upperBound)
+            let jobEnd = try XCTUnwrap(workflow.range(of: "\n  \(nextJob):\n")?.lowerBound)
+            let job = workflow[jobStart..<jobEnd]
+            let installIndex = try XCTUnwrap(job.range(
+                of: "sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev"
+            )?.lowerBound, path)
+            let buildIndex = try XCTUnwrap(job.range(of: "--static-swift-stdlib")?.lowerBound, path)
+            XCTAssertLessThan(installIndex, buildIndex, path)
+        }
     }
 
     // WO-528@v2: one source version must agree with every release-facing metadata surface.

@@ -260,6 +260,29 @@ class CaskPublishTests(unittest.TestCase):
         self.assertIn("invalid semantic version", result.stderr)
         self.assertEqual(self.state()["reads"], 0)
 
+    # WO-732@v2: newly published casks cannot emit Homebrew's deprecated URL parameter.
+    def test_render_omits_deprecated_verified_parameter(self):
+        self.assertNotIn("verified:", self.rendered())
+
+    # WO-732@v2: the live cask remains readable during the transition away from deprecated parameters.
+    def test_metadata_accepts_legacy_verified_urls(self):
+        source = self.rendered()
+        lines = []
+        for line in source.splitlines():
+            if line.lstrip().startswith("url "):
+                indent = line[:len(line) - len(line.lstrip())]
+                lines.extend([line + ",", indent + '    verified: "github.com/ppiankov/pastewatch/"'])
+            else:
+                lines.append(line)
+        fixture = self.root / "legacy.rb"
+        fixture.write_text("\n".join(lines) + "\n")
+        result = subprocess.run(
+            ["bash", str(PUBLISHER), "--metadata", str(fixture)], env=self.env,
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip().split("\t"), ["0.44.3", *self.digests])
+
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)
 PY
