@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.1] - 2026-10-28
+
 ### Changed
 <!-- WO-732@v2: local Developer ID signing and notarization precede Homebrew cask publication. -->
 - Sign and notarize the macOS CLI with Developer ID before publishing its Homebrew cask; release verification checks the signature and hardened runtime, and newly rendered casks omit the deprecated URL verification parameter. (WO-732)
