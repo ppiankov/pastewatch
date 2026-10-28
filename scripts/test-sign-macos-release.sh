@@ -34,7 +34,12 @@ work = Path.cwd()
 def record(phase):
     with events.open("a") as stream:
         stream.write(json.dumps({"phase": phase, "args": args, "cwd": str(work)}) + "\n")
+    # WO-734@v1: private tool diagnostics must stay captured on successful and failed phases.
+    if role in ("codesign", "xcrun", "gh") and config.get("private_diagnostic"):
+        print(config["private_diagnostic"], file=sys.stderr)
     if config.get("fail") == phase:
+        if config.get("private_diagnostic"):
+            print(config["private_diagnostic"])
         sys.exit(1)
 
 if role == "uname":
@@ -52,6 +57,9 @@ elif role == "curl":
     if config.get("bad_checksum") == name:
         content += b"changed"
     Path(name).write_bytes(content)
+    # WO-734@v1: download progress must escape capture without exposing signing-tool output.
+    if config.get("download_progress"):
+        print("fixture download progress", file=sys.stderr)
 elif role == "codesign":
     if "--force" in args:
         record("sign")
@@ -129,6 +137,16 @@ elif role == "verifier":
     record("verify")
     if args != ["0.45.0"]:
         sys.exit(107)
+    # WO-734@v1: deterministic failures model propagation lag without contacting a release service.
+    attempt = sum(json.loads(line)["phase"] == "verify" for line in events.read_text().splitlines())
+    if attempt <= config.get("verifier_failures", 0):
+        print("FAIL fixture propagation attempt " + str(attempt), file=sys.stderr)
+        sys.exit(1)
+    sys.stdout.write(config.get("verifier_stdout", "PASS fixture verification\n"))
+    sys.stderr.write(config.get("verifier_stderr", ""))
+elif role == "sleep":
+    # WO-734@v1: backoff tests record delays but never wait in real time.
+    record("sleep")
 else:
     sys.exit(108)
 '''
@@ -159,7 +177,8 @@ class SignReleaseTests(unittest.TestCase):
             key: value for key, value in os.environ.items()
             if not key.startswith("PASTEWATCH_SIGN_") and key not in ("APP_ID", "GH_TOKEN", "NOTARY_PROFILE")
         }
-        for name in ("uname", "curl", "codesign", "xcrun", "ditto", "gh", "shasum", "xattr",
+        # WO-734@v1: every retry uses the zero-wait fixture rather than the host's sleep command.
+        for name in ("uname", "curl", "codesign", "xcrun", "ditto", "gh", "shasum", "xattr", "sleep",
                      "publisher", "verifier", "version"):
             executable = self.bin / name
             executable.write_text(FAKE)
@@ -320,6 +339,82 @@ class SignReleaseTests(unittest.TestCase):
         self.assertEqual(sum(event["phase"] == "download" for event in events), 6)
         self.assertFalse(self.env["GH_TOKEN"] in result.stdout + result.stderr)
         self.assertTrue((Path(self.env["PASTEWATCH_SIGN_DIR"]) / "quarantine/pastewatch-cli").is_file())
+
+    # WO-734@v1: operators see each phase in order while long downloads and notarization are running.
+    def test_phase_progress_order(self):
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0)
+        expected = ["START preflight"]
+        for asset in ASSETS:
+            expected.extend(("START download " + asset, "START download " + asset + ".sha256",
+                             "START published checksum " + asset))
+        expected.extend(("START sign", "START signature check", "START notarize (can take minutes)",
+                         "START quarantine run", "START upload", "START publish cask", "START verify (attempt 1 of 5)"))
+        phases = [line for line in result.stderr.splitlines() if line.startswith("START ")]
+        self.assertEqual(phases, expected)
+
+    # WO-734@v1: curl's own stderr remains visible while the downloaded bytes go to files.
+    def test_download_progress_is_visible(self):
+        self.configure(download_progress=True)
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stderr.count("fixture download progress\n"), 6)
+        self.assertFalse("fixture download progress" in result.stdout)
+
+    # WO-734@v1: progress and failures must not replay identities, profiles, authentication or private diagnostics.
+    def test_progress_does_not_expose_sensitive_output(self):
+        diagnostic = "".join(("fixture", "-private-diagnostic"))
+        for phase in (None, "sign", "notarize", "upload"):
+            with self.subTest(phase=phase):
+                self.configure(fail=phase, private_diagnostic=diagnostic)
+                result = self.invoke()
+                self.assertEqual(result.returncode, 0 if phase is None else 1)
+                output = result.stdout + result.stderr
+                private = (self.env["APP_ID"], self.env["NOTARY_PROFILE"], self.env["GH_TOKEN"],
+                           diagnostic, '"status": "Accepted"', "CodeDirectory flags=")
+                self.assertTrue(all(value not in output for value in private), "private tool output escaped capture")
+
+    # WO-734@v1: the verifier's public diagnostics reach both streams unchanged, not just a generic failure.
+    def test_verifier_output_passes_through(self):
+        public_stdout = "PASS fixture checksum\nVERIFIED fixture release\n"
+        public_stderr = "PASS fixture stderr diagnostic\n"
+        self.configure(verifier_stdout=public_stdout, verifier_stderr=public_stderr)
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(result.stdout == public_stdout + "PASS signed macOS release v0.45.0\n")
+        self.assertTrue(result.stderr.endswith(public_stderr))
+
+    # WO-734@v1: propagation retries must not repeat signing, uploads or cask publication.
+    def test_verifier_retries_then_passes(self):
+        self.configure(verifier_failures=2)
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0)
+        events = self.events()
+        retries = [event["phase"] for event in events if event["phase"] in ("verify", "sleep")]
+        self.assertEqual(retries, ["verify", "sleep", "verify", "sleep", "verify"])
+        self.assertEqual([event["args"] for event in events if event["phase"] == "sleep"], [["15"], ["30"]])
+        self.assertEqual(sum(event["phase"] == "upload" for event in events), 1)
+        self.assertEqual(sum(event["phase"] == "publish" for event in events), 1)
+        self.assertTrue("PASS signed macOS release v0.45.0\n" in result.stdout)
+        for attempt in (1, 2):
+            self.assertTrue("FAIL fixture propagation attempt " + str(attempt) + "\n" in result.stderr)
+        self.assertFalse("FAIL verifier" in result.stderr)
+
+    # WO-734@v1: persistent propagation failures stop after five attempts with the full bounded backoff.
+    def test_verifier_stops_after_five_failures(self):
+        self.configure(verifier_failures=5)
+        result = self.invoke()
+        self.assertEqual(result.returncode, 1)
+        events = self.events()
+        self.assertEqual(sum(event["phase"] == "verify" for event in events), 5)
+        waits = [event["args"] for event in events if event["phase"] == "sleep"]
+        self.assertEqual(waits, [["15"], ["30"], ["60"], ["60"]])
+        self.assertEqual(sum(event["phase"] == "upload" for event in events), 1)
+        self.assertEqual(sum(event["phase"] == "publish" for event in events), 1)
+        self.assertFalse("PASS signed macOS release" in result.stdout)
+        self.assertTrue(result.stderr.endswith("FAIL verifier\n"))
+        for attempt in range(1, 6):
+            self.assertTrue("FAIL fixture propagation attempt " + str(attempt) + "\n" in result.stderr)
 
     # WO-732@v2: the read-only verifier must refuse unsupported hosts before any release or tap lookup.
     def test_verifier_refuses_non_macos(self):

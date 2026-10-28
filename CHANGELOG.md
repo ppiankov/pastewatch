@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+<!-- WO-734@v1: visible signing phases and bounded retries explain release verification delays. -->
+- Show signing-phase and download progress, pass through release-verifier diagnostics, and retry post-upload verification with bounded backoff. (WO-734)
+
 ## [0.45.1] - 2026-10-28
 
 ### Changed
