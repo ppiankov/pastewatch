@@ -8,6 +8,21 @@ fail() {
     exit 1
 }
 
+# WO-737@v1: each executable must prove exactly both native slices without replaying tool diagnostics.
+check_architectures() {
+    local binary=$1 label=$2 archs
+    if archs=$(lipo -archs "$binary" 2>/dev/null); then
+        case "$archs" in
+            "arm64 x86_64"|"x86_64 arm64")
+                printf 'PASS macOS architectures %s\n' "$label"
+                return 0
+                ;;
+        esac
+    fi
+    printf 'FAIL macOS architectures %s\n' "$label" >&2
+    return 1
+}
+
 [[ $# -eq 1 && $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'version: expected X.Y.Z without v'
 # WO-732@v2: signature verification is an operator proof that requires the macOS codesign tool.
 [[ $(uname -s) == Darwin ]] || fail 'macOS is required for signature verification'
@@ -77,7 +92,9 @@ scratch=$(mktemp -d /tmp/pastewatch-verify-release.XXXXXX) || fail 'temporary di
 trap 'rm -rf "$scratch"' EXIT
 download_url="https://github.com/$repository/releases/download/$tag"
 # WO-735@v1: published app containers require checksum proofs independently of the CLI cask.
-assets=(pastewatch-cli pastewatch-cli-linux-amd64 pastewatch-cli-linux-arm64 "Pastewatch-$tag.dmg" "Pastewatch-$tag.zip")
+# WO-737@v1: inspect the checksum-verified standalone GUI as well as the executable inside the app ZIP.
+assets=(pastewatch-cli pastewatch-cli-linux-amd64 pastewatch-cli-linux-arm64
+        "Pastewatch-$tag.dmg" "Pastewatch-$tag.zip" pastewatch)
 digests=()
 for asset in "${assets[@]}"; do
     curl -fsSL -o "$scratch/$asset" "$download_url/$asset" 2>/dev/null || fail "download $asset"
@@ -132,4 +149,10 @@ app_signature=$(codesign -dvvv "$app" 2>&1) || fail 'macOS app signature details
 [[ $app_signature =~ $runtime_flags ]] || fail 'macOS app hardened runtime'
 xcrun stapler validate "$app" >/dev/null 2>&1 || fail 'macOS app stapled notarization'
 printf 'PASS macOS app Developer ID Application, runtime and stapled notarization\n'
+# WO-737@v1: report every architecture defect in one run while refusing the release if any proof fails.
+architecture_failure=0
+check_architectures "$scratch/pastewatch-cli" pastewatch-cli || architecture_failure=1
+check_architectures "$scratch/pastewatch" pastewatch || architecture_failure=1
+check_architectures "$app/Contents/MacOS/Pastewatch" "Pastewatch.app/Contents/MacOS/Pastewatch" || architecture_failure=1
+[[ $architecture_failure -eq 0 ]] || fail 'macOS architecture checks'
 printf 'VERIFIED %s\n' "$tag"

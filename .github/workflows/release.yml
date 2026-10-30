@@ -230,7 +230,9 @@ jobs:
           mkdir -p release
           lipo -create .build/arm64-apple-macosx/release/PastewatchCLI .build/x86_64-apple-macosx/release/PastewatchCLI -output release/pastewatch-cli
           codesign -s - -f release/pastewatch-cli
-          cp .build/arm64-apple-macosx/release/Pastewatch release/pastewatch
+          # WO-737@v1: the GUI asset must carry both slices just like the existing CLI asset.
+          lipo -create .build/arm64-apple-macosx/release/Pastewatch .build/x86_64-apple-macosx/release/Pastewatch -output release/pastewatch
+          codesign -s - -f release/pastewatch
 
       - name: Create App Bundle
         run: |
@@ -238,7 +240,8 @@ jobs:
           VERSION="${VERSION#v}"
           mkdir -p "release/Pastewatch.app/Contents/MacOS"
           mkdir -p "release/Pastewatch.app/Contents/Resources"
-          cp .build/release/Pastewatch "release/Pastewatch.app/Contents/MacOS/Pastewatch"
+          # WO-737@v1: the bundle must use the same universal GUI bytes, not the last-build architecture alias.
+          cp release/pastewatch "release/Pastewatch.app/Contents/MacOS/Pastewatch"
           cp Sources/Pastewatch/Resources/AppIcon.icns "release/Pastewatch.app/Contents/Resources/AppIcon.icns"
           cat > "release/Pastewatch.app/Contents/Info.plist" << EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -274,6 +277,25 @@ jobs:
           </dict>
           </plist>
           EOF
+
+      # WO-737@v1: refuse publication if any macOS executable lost either native architecture.
+      - name: Check macOS binary architectures
+        run: |
+          for binary in release/pastewatch-cli release/pastewatch "release/Pastewatch.app/Contents/MacOS/Pastewatch"; do
+            if ! archs=$(lipo -archs "$binary" 2>/dev/null); then
+              printf 'FAIL macOS architectures %s\n' "$binary" >&2
+              exit 1
+            fi
+            case "$archs" in
+              "arm64 x86_64"|"x86_64 arm64")
+                printf 'PASS macOS architectures %s\n' "$binary"
+                ;;
+              *)
+                printf 'FAIL macOS architectures %s\n' "$binary" >&2
+                exit 1
+                ;;
+            esac
+          done
 
       - name: Create DMG
         run: |

@@ -258,6 +258,12 @@ elif role == "verifier":
         sys.exit(1)
     sys.stdout.write(config.get("verifier_stdout", "PASS fixture verification\n"))
     sys.stderr.write(config.get("verifier_stderr", ""))
+elif role == "lipo":
+    # WO-737@v1: verifier architecture proofs use controlled slices, never the host tool on fixture bytes.
+    record("architectures")
+    if len(args) != 2 or args[0] != "-archs" or not Path(args[1]).is_file():
+        sys.exit(109)
+    print(config.get("architectures", {}).get(Path(args[1]).name, "x86_64 arm64"))
 elif role == "sleep":
     # WO-734@v1: backoff tests record delays but never wait in real time.
     record("sleep")
@@ -304,7 +310,8 @@ class SignReleaseTests(unittest.TestCase):
         }
         # WO-734@v1: every retry uses the zero-wait fixture rather than the host's sleep command.
         # WO-735@v1: image creation and Gatekeeper assessments never reach real system tools in tests.
-        for name in ("uname", "curl", "codesign", "xcrun", "ditto", "gh", "shasum", "xattr", "sleep", "hdiutil", "spctl",
+        # WO-737@v1: the verifier's new architecture inspection stays inside the fake PATH.
+        for name in ("uname", "curl", "codesign", "xcrun", "ditto", "gh", "shasum", "xattr", "sleep", "hdiutil", "spctl", "lipo",
                      "publisher", "verifier", "version"):
             executable = self.bin / name
             executable.write_text(FAKE)
@@ -700,6 +707,47 @@ class SignReleaseTests(unittest.TestCase):
                 result = self.invoke_release_verifier(**options)
                 self.assertEqual(result.returncode, 1)
                 self.assertTrue("FAIL " + message in result.stderr)
+
+    # WO-737@v1: universal binaries may list the two slices in either order, but must include exactly both.
+    def test_release_verifier_accepts_both_architecture_orders(self):
+        for architectures in ("arm64 x86_64", "x86_64 arm64"):
+            with self.subTest(architectures=architectures):
+                slices = {name: architectures for name in ("pastewatch-cli", "pastewatch", "Pastewatch")}
+                result = self.invoke_release_verifier(architectures=slices)
+                self.assertEqual(result.returncode, 0)
+                self.assertTrue(result.stdout.endswith("VERIFIED v0.45.0\n"))
+                self.assertEqual(result.stdout.count("PASS macOS architectures "), 3)
+
+    # WO-737@v1: each published executable independently refuses missing, duplicate or unexpected slices.
+    def test_release_verifier_requires_both_architectures(self):
+        targets = {
+            "pastewatch-cli": "pastewatch-cli",
+            "pastewatch": "pastewatch",
+            "Pastewatch": "Pastewatch.app/Contents/MacOS/Pastewatch",
+        }
+        for target, label in targets.items():
+            for architectures in ("arm64", "x86_64", "arm64 x86_64 arm64e", "arm64 arm64", ""):
+                with self.subTest(target=target, architectures=architectures):
+                    result = self.invoke_release_verifier(architectures={target: architectures})
+                    self.assertEqual(result.returncode, 1)
+                    self.assertTrue("FAIL macOS architectures " + label + "\n" in result.stderr)
+                    self.assertFalse("VERIFIED" in result.stdout)
+
+    # WO-737@v1: one verification run reports both GUI architecture defects instead of hiding the second one.
+    def test_release_verifier_reports_both_gui_architecture_failures(self):
+        result = self.invoke_release_verifier(architectures={"pastewatch": "arm64", "Pastewatch": "x86_64"})
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue("PASS macOS architectures pastewatch-cli\n" in result.stdout)
+        self.assertTrue("FAIL macOS architectures pastewatch\n" in result.stderr)
+        self.assertTrue("FAIL macOS architectures Pastewatch.app/Contents/MacOS/Pastewatch\n" in result.stderr)
+        self.assertTrue(result.stderr.endswith("FAIL macOS architecture checks\n"))
+
+    # WO-737@v1: a failed architecture probe can never be mistaken for a verified release.
+    def test_release_verifier_refuses_failed_lipo(self):
+        result = self.invoke_release_verifier(fail="architectures")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.count("FAIL macOS architectures "), 3)
+        self.assertFalse("VERIFIED" in result.stdout)
 
     # WO-732@v2: the read-only verifier must refuse unsupported hosts before any release or tap lookup.
     def test_verifier_refuses_non_macos(self):
