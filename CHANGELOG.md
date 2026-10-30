@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.3] - 2026-10-30
+
 ### Fixed
 <!-- WO-737@v1: app and GUI assets share a universal binary instead of architecture-specific build paths. -->
 - Build the macOS app and standalone GUI binary with both Apple Silicon and Intel slices, and check macOS executable architectures before publication and during release verification. (WO-737)
