@@ -86,6 +86,37 @@ final class ReleaseWorkflowTests: XCTestCase {
         }
     }
 
+    // WO-737@v1: the app and standalone GUI must share universal bytes and pass the publication gate.
+    func testMacOSGUIUsesUniversalBinaryAndArchitectureGate() throws {
+        let workflow = try source(".github/workflows/release.yml")
+        XCTAssertTrue(workflow.contains(
+            "lipo -create .build/arm64-apple-macosx/release/Pastewatch " +
+            ".build/x86_64-apple-macosx/release/Pastewatch -output release/pastewatch"
+        ))
+        XCTAssertTrue(workflow.contains("codesign -s - -f release/pastewatch\n"))
+        XCTAssertTrue(workflow.contains(
+            #"cp release/pastewatch "release/Pastewatch.app/Contents/MacOS/Pastewatch""#
+        ))
+        let ambiguousGUIPath = try NSRegularExpression(pattern: #"\.build/release/Pastewatch(?:[\s"']|$)"#)
+        let fullRange = NSRange(workflow.startIndex..<workflow.endIndex, in: workflow)
+        XCTAssertEqual(ambiguousGUIPath.numberOfMatches(in: workflow, range: fullRange), 0)
+        let header = try XCTUnwrap(workflow.range(of: "- name: Check macOS binary architectures"))
+        let nextStep = try XCTUnwrap(workflow.range(
+            of: "\n      - name:", range: header.upperBound..<workflow.endIndex
+        ))
+        let check = String(workflow[header.lowerBound..<nextStep.lowerBound])
+        for path in ["release/pastewatch-cli", "release/pastewatch", "release/Pastewatch.app/Contents/MacOS/Pastewatch"] {
+            XCTAssertTrue(check.contains(path))
+        }
+        XCTAssertTrue(check.contains(#"lipo -archs "$binary""#))
+        XCTAssertTrue(check.contains(#""arm64 x86_64"|"x86_64 arm64""#))
+        XCTAssertTrue(check.contains("exit 1"))
+        let bundleCopy = try XCTUnwrap(workflow.range(of: "cp release/pastewatch")?.lowerBound)
+        let publication = try XCTUnwrap(workflow.range(of: "- name: Create Release")?.lowerBound)
+        XCTAssertLessThan(bundleCopy, header.lowerBound)
+        XCTAssertLessThan(header.lowerBound, publication)
+    }
+
     // WO-528@v2: one source version must agree with every release-facing metadata surface.
     func testReleaseMetadataMatchesSourceVersion() throws {
         let versionSource = try source("Sources/PastewatchCore/Version.swift")
