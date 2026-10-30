@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.2] - 2026-10-30
+
 ### Fixed
 <!-- WO-735@v1: macOS app assets must pass signing and notarization proofs before the shared upload. -->
 - Sign and notarize the macOS app, its disk image, and the standalone GUI executable before publication; staple the app and disk image, and verify published app checksums, Developer ID signing, and the stapled ticket. (WO-735)

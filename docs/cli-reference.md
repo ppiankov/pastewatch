@@ -997,7 +997,7 @@ Use the legitimate routes in [exemptions.md](exemptions.md#removed-in-0430).
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/ppiankov/pastewatch
-    rev: v0.45.1
+    rev: v0.45.2
     hooks:
       - id: pastewatch
 ```
