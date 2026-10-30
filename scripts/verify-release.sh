@@ -76,7 +76,8 @@ done
 scratch=$(mktemp -d /tmp/pastewatch-verify-release.XXXXXX) || fail 'temporary directory'
 trap 'rm -rf "$scratch"' EXIT
 download_url="https://github.com/$repository/releases/download/$tag"
-assets=(pastewatch-cli pastewatch-cli-linux-amd64 pastewatch-cli-linux-arm64)
+# WO-735@v1: published app containers require checksum proofs independently of the CLI cask.
+assets=(pastewatch-cli pastewatch-cli-linux-amd64 pastewatch-cli-linux-arm64 "Pastewatch-$tag.dmg" "Pastewatch-$tag.zip")
 digests=()
 for asset in "${assets[@]}"; do
     curl -fsSL -o "$scratch/$asset" "$download_url/$asset" 2>/dev/null || fail "download $asset"
@@ -99,7 +100,8 @@ IFS=$'\t' read -r cask_version cask_mac cask_amd64 cask_arm64 <<< "$metadata"
 printf 'PASS cask version %s\n' "$version"
 cask_digests=("$cask_mac" "$cask_amd64" "$cask_arm64")
 # WO-731@v2: preserve per-asset checksum assertions rather than comparing an unordered digest set.
-for ((index = 0; index < ${#assets[@]}; index++)); do
+# WO-735@v1: only the original three CLI assets belong to the cask's platform digest set.
+for ((index = 0; index < ${#cask_digests[@]}; index++)); do
     asset=${assets[index]}
     [[ ${cask_digests[index]} == "${digests[index]}" ]] || fail "cask checksum $asset"
     printf 'PASS cask checksum %s %s\n' "$asset" "${digests[index]}"
@@ -119,4 +121,15 @@ if [[ $(uname -s) == Darwin ]]; then
     [[ $installed_version == "$version" ]] || fail 'macOS binary version'
     printf 'PASS macOS binary version %s\n' "$version"
 fi
+# WO-735@v1: published bundle integrity and a stapled ticket are independent proofs, not upload success.
+app_root="$scratch/app"
+mkdir -p "$app_root" || fail 'macOS app staging'
+ditto -x -k "$scratch/Pastewatch-$tag.zip" "$app_root" >/dev/null 2>&1 || fail 'macOS app extraction'
+app="$app_root/Pastewatch.app"
+codesign --verify --deep --strict "$app" >/dev/null 2>&1 || fail 'macOS app signature verification'
+app_signature=$(codesign -dvvv "$app" 2>&1) || fail 'macOS app signature details'
+[[ $app_signature == *"Authority=Developer ID Application:"* ]] || fail 'macOS app Developer ID Application authority'
+[[ $app_signature =~ $runtime_flags ]] || fail 'macOS app hardened runtime'
+xcrun stapler validate "$app" >/dev/null 2>&1 || fail 'macOS app stapled notarization'
+printf 'PASS macOS app Developer ID Application, runtime and stapled notarization\n'
 printf 'VERIFIED %s\n' "$tag"
