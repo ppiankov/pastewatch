@@ -2,6 +2,7 @@
 # WO-732@v2: signing stays local while the same gated path owns upload, cask publication and verification.
 # Tool overrides: PASTEWATCH_SIGN_{PYTHON,UNAME,CURL,CODESIGN,XCRUN,DITTO,GH,SHASUM,XATTR,BASH}.
 # WO-734@v1: PASTEWATCH_SIGN_SLEEP replaces backoff waits in fixtures without changing retry policy.
+# WO-735@v1: PASTEWATCH_SIGN_{HDIUTIL,SPCTL} keep app packaging and assessment injectable.
 # PASTEWATCH_SIGN_{PUBLISHER,VERIFIER,VERSION_COMMAND} accept executable paths, never shell strings.
 set -euo pipefail
 # WO-732@v2: built-in path resolution keeps every external process behind an injectable seam.
@@ -19,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 REPOSITORY = "ppiankov/pastewatch"
@@ -101,6 +103,101 @@ def digest(path):
     return result.hexdigest()
 
 
+# WO-735@v1: every signed artifact uses the same Developer ID proof, with deep verification only for bundles.
+def check_signature(target, label="", *, deep=False, runtime=True):
+    prefix = label + " " if label else ""
+    arguments = ["--verify", *(["--deep"] if deep else []), "--strict", str(target)]
+    run([tool("codesign"), *arguments], prefix + "signature verification")
+    details = run([tool("codesign"), "-dvvv", str(target)], prefix + "signature details")
+    signature = details.stdout + details.stderr
+    if not re.search(r"(?m)^Authority=Developer ID Application:", signature):
+        raise SigningError(prefix + "Developer ID Application signature is required")
+    if runtime and not re.search(r"\bflags=0x[0-9a-fA-F]+\([^)]*\bruntime\b[^)]*\)", signature):
+        raise SigningError(prefix + "hardened runtime flag is required")
+
+
+# WO-735@v1: all submissions require an Accepted verdict without exposing notary JSON.
+def notarize(target, profile, phase):
+    submission = run(
+        [tool("xcrun"), "notarytool", "submit", str(target), "--keychain-profile", profile,
+         "--wait", "--output-format", "json"],
+        phase, timeout=NOTARIZATION_TIMEOUT_SECONDS,
+    )
+    if json.loads(submission.stdout).get("status") != "Accepted":
+        raise SigningError(phase + " was not Accepted")
+
+
+# WO-735@v1: fresh staging preserves the downloaded bundle and keeps every GUI proof before remote mutations.
+def prepare_app_assets(work, app_assets, identity, profile):
+    zip_name, dmg_name, gui_name = app_assets
+    with tempfile.TemporaryDirectory(prefix="pastewatch-app-", dir=work) as directory:
+        staging = Path(directory)
+        app = staging / "Pastewatch.app"
+        progress("app extraction")
+        run([tool("ditto"), "-x", "-k", str(work / zip_name), str(staging)], "app extraction")
+        executable = app / "Contents" / "MacOS" / "Pastewatch"
+        if not executable.is_file() or not (app / "Contents" / "Info.plist").is_file():
+            raise SigningError("app bundle layout")
+        for target, phase in ((executable, "app executable sign"), (app, "app bundle sign")):
+            progress(phase)
+            run([tool("codesign"), "--force", "--sign", identity, "--options", "runtime",
+                 "--timestamp", str(target)], phase)
+        progress("app signature check")
+        check_signature(app, "app", deep=True)
+
+        progress("app notarize (can take minutes)")
+        archive = staging / "Pastewatch-notary.zip"
+        run([tool("ditto"), "-c", "-k", "--keepParent", str(app), str(archive)], "app notarization archive")
+        notarize(archive, profile, "app notarization")
+        progress("app staple")
+        run([tool("xcrun"), "stapler", "staple", str(app)], "app staple")
+        progress("app ZIP")
+        run([tool("ditto"), "-c", "-k", "--keepParent", str(app), str(work / zip_name)], "app ZIP")
+
+        # WO-735@v1: identical image arguments preserve the release workflow's bundle-root layout and UDZO format.
+        progress("app DMG")
+        dmg = work / dmg_name
+        run([tool("hdiutil"), "create", "-volname", "Pastewatch", "-srcfolder", str(app),
+             "-ov", "-format", "UDZO", str(dmg)], "app DMG")
+        progress("DMG sign")
+        run([tool("codesign"), "--force", "--sign", identity, "--timestamp", str(dmg)], "DMG sign")
+        progress("DMG signature check")
+        check_signature(dmg, "DMG", runtime=False)
+        progress("DMG notarize (can take minutes)")
+        notarize(dmg, profile, "DMG notarization")
+        progress("DMG staple")
+        run([tool("xcrun"), "stapler", "staple", str(dmg)], "DMG staple")
+
+        # WO-735@v1: the standalone GUI executable needs its own signature and notarization, but cannot be stapled.
+        gui = work / gui_name
+        progress("GUI sign")
+        run([tool("codesign"), "--force", "--sign", identity, "--options", "runtime",
+             "--timestamp", str(gui)], "GUI sign")
+        progress("GUI signature check")
+        check_signature(gui, "GUI")
+        progress("GUI notarize (can take minutes)")
+        gui_archive = staging / "pastewatch.zip"
+        run([tool("ditto"), "-c", "-k", "--keepParent", str(gui), str(gui_archive)], "GUI notarization archive")
+        notarize(gui_archive, profile, "GUI notarization")
+
+        # WO-735@v1: successful tool exits alone cannot replace Gatekeeper's explicit notarized-app verdict.
+        progress("app Gatekeeper check")
+        assessment = run([tool("spctl"), "-a", "-vv", "-t", "exec", str(app)], "app Gatekeeper check")
+        if not re.search(r"(?m)^source=Notarized Developer ID\s*$", assessment.stdout + assessment.stderr):
+            raise SigningError("app Gatekeeper notarized Developer ID is required")
+        progress("DMG Gatekeeper check")
+        run([tool("spctl"), "-a", "-vv", "-t", "open", "--context", "context:primary-signature",
+             str(dmg)], "DMG Gatekeeper check")
+
+
+# WO-735@v1: every replaced macOS asset publishes a checksum for its final signed or stapled bytes.
+def write_checksum(asset, work):
+    checksum = run([tool("shasum"), "-a", "256", asset], "signed checksum " + asset).stdout.split()
+    if len(checksum) != 2 or checksum[1] != asset or checksum[0].lower() != digest(work / asset):
+        raise SigningError("signed checksum mismatch " + asset)
+    (work / (asset + ".sha256")).write_text(checksum[0].lower() + "  " + asset + "\n", encoding="utf-8")
+
+
 # WO-732@v2: the operator path preserves repository-account context and keeps publication behind all proofs.
 def main():
     # WO-734@v1: even preflight starts visibly before any potentially slow external lookup.
@@ -119,7 +216,8 @@ def main():
     if not profile:
         raise SigningError("NOTARY_PROFILE is required")
     # WO-734@v1: validate the injectable wait command before any signing or remote mutation.
-    for name in ("curl", "codesign", "xcrun", "ditto", "gh", "shasum", "xattr", "sleep"):
+    # WO-735@v1: missing app tools must refuse before signing starts, never fall back after an upload.
+    for name in ("curl", "codesign", "xcrun", "ditto", "gh", "shasum", "xattr", "sleep", "hdiutil", "spctl"):
         tool(name)
     if not run([tool("xcrun"), "--find", "notarytool"], "notarytool unavailable").stdout.strip():
         raise SigningError("notarytool unavailable")
@@ -139,7 +237,9 @@ def main():
 
     # WO-732@v2: all three binaries are verified, so cask publication cannot bless stale Linux artifacts.
     base = "https://github.com/" + REPOSITORY + "/releases/download/" + tag
-    for asset in ASSETS:
+    # WO-735@v1: all app downloads are verified before the first signing operation.
+    app_assets = (f"Pastewatch-{tag}.zip", f"Pastewatch-{tag}.dmg", "pastewatch")
+    for asset in (*ASSETS, *app_assets):
         for filename in (asset, asset + ".sha256"):
             # WO-734@v1: public asset progress stays live while curl writes binary bytes only to disk.
             progress("download " + filename)
@@ -158,26 +258,16 @@ def main():
     run([tool("codesign"), "--force", "--sign", identity, "--options", "runtime", "--timestamp", str(binary)], "sign")
     # WO-734@v1: signature diagnostics remain captured behind a value-free phase label.
     progress("signature check")
-    run([tool("codesign"), "--verify", "--strict", str(binary)], "signature verification")
-    details = run([tool("codesign"), "-dvvv", str(binary)], "signature details")
-    signature = details.stdout + details.stderr
-    if not re.search(r"(?m)^Authority=Developer ID Application:", signature):
-        raise SigningError("Developer ID Application signature is required")
-    if not re.search(r"\bflags=0x[0-9a-fA-F]+\([^)]*\bruntime\b[^)]*\)", signature):
-        raise SigningError("hardened runtime flag is required")
+    # WO-735@v1: the CLI retains the same signature proof as the newly signed GUI artifacts.
+    check_signature(binary)
 
     # WO-732@v2: parse the notarization verdict rather than treating a successful submission as acceptance.
     # WO-734@v1: a long notary wait is expected and never requires replaying its private JSON.
     progress("notarize (can take minutes)")
     archive = work / "pastewatch-cli.zip"
     run([tool("ditto"), "-c", "-k", "--keepParent", str(binary), str(archive)], "notarization archive")
-    submission = run(
-        [tool("xcrun"), "notarytool", "submit", str(archive), "--keychain-profile", profile,
-         "--wait", "--output-format", "json"],
-        "notarization", timeout=NOTARIZATION_TIMEOUT_SECONDS,
-    )
-    if json.loads(submission.stdout).get("status") != "Accepted":
-        raise SigningError("notarization was not Accepted")
+    # WO-735@v1: the shared notary verdict preserves the CLI's existing fail-closed requirement.
+    notarize(archive, profile, "notarization")
 
     # WO-732@v2: a quarantined execution proves the downloadable CLI works before remote assets can change.
     # WO-734@v1: the final local execution proof is visible before any upload begins.
@@ -196,14 +286,18 @@ def main():
         raise SigningError("quarantine version mismatch")
 
     # WO-732@v2: publish checksums for the signed bytes, never the original ad-hoc-signed download.
-    checksum = run([tool("shasum"), "-a", "256", "pastewatch-cli"], "signed checksum").stdout.split()
-    if len(checksum) != 2 or checksum[1] != "pastewatch-cli" or checksum[0].lower() != digest(binary):
-        raise SigningError("signed checksum mismatch")
-    (work / "pastewatch-cli.sha256").write_text(checksum[0].lower() + "  pastewatch-cli\n", encoding="utf-8")
+    # WO-735@v1: app proofs and final checksums complete before the single upload of all macOS assets.
+    prepare_app_assets(work, app_assets, identity, profile)
+    progress("release checksums")
+    mutable_assets = ("pastewatch-cli", *app_assets)
+    for asset in mutable_assets:
+        write_checksum(asset, work)
+    upload_files = [name for asset in mutable_assets for name in (asset, asset + ".sha256")]
     # WO-734@v1: remote mutations get phase labels without exposing captured authentication output.
     progress("upload")
     run(
-        [tool("gh"), "release", "upload", tag, "pastewatch-cli", "pastewatch-cli.sha256",
+        # WO-735@v1: CLI and GUI replacements share one remote mutation after every local proof passes.
+        [tool("gh"), "release", "upload", tag, *upload_files,
          "--clobber", "-R", REPOSITORY],
         "upload",
     )
