@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Make `test-linux` refuse macOS and mismatched images, and limit native Linux runs to 30 minutes by default. (WO-805)
+- WO-874: Check the SSE idle timer directly after overflow delivery so a slow scan no longer causes a test timeout.
+- Restore macOS checks and release builds with macos-15 and Xcode 16.4, and update parse5 to 8.1.1 to resolve the extension audit failure (WO-885).
+
 ## [0.46.0] - 2026-12-23
 
 ### Added

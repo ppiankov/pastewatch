@@ -1,1 +1,1 @@
-swift build && swift test
+bash scripts/test-linux-guard_test.sh && swift build && swift test

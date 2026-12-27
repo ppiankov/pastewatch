@@ -353,6 +353,10 @@ final class ProxyTimeoutTests: XCTestCase {
         let response = readSocketString(from: sockets[0])
         XCTAssertTrue(response.hasPrefix("HTTP/1.1 504 Gateway Timeout"), response)
         XCTAssertTrue(response.contains(#""error": "Gateway Timeout""#), response)
+        // WO-874@v3: the session ceiling sends the same 504, so assert that the idle timer ended this stream.
+        let state = Mirror(reflecting: relay)
+        XCTAssertEqual(state.descendant("timerDidFire") as? Bool, true)
+        XCTAssertEqual(state.descendant("sessionCeilingDidFire") as? Bool, false)
     }
 
     func testSSEStreamRelayIdleTimeoutStatsSnapshotIsConsistent() {
@@ -396,49 +400,97 @@ final class ProxyTimeoutTests: XCTestCase {
         XCTAssertEqual(stats.advisoryTypes, ["IP"])
     }
 
-    func testSSEStreamRelayOverflowKeepsIdleTimerArmed() {
-        OverflowThenHangStreamURLProtocol.reset()
+    // WO-874@v3: Check WO-350 after delivery, independent of scan duration.
+    // testSSEStreamRelayIdleTimeoutAfterHeadersSendsHTTP504 and
+    // testSSEStreamRelayIdleTimeoutStatsSnapshotIsConsistent cover stream termination.
+    func testSSEStreamRelayOverflowKeepsIdleTimerArmed() throws {
+        // WO-874@v3: Drain concurrently so the overflow can exceed the socket buffer.
+        final class Client: @unchecked Sendable {
+            // WO-874@v3: Read the response only after the serial drain finishes.
+            var response = Data()
+        }
+
+        // WO-874@v3: Use a local socket pair for direct delegate delivery.
         var sockets = [Int32](repeating: 0, count: 2)
-        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets), 0)
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0 else {
+            XCTFail("socketpair failed")
+            return
+        }
         defer {
             close(sockets[0])
             close(sockets[1])
         }
 
-        DispatchQueue.global().async {
+        // WO-874@v3: Join the reader at EOF without a wall-clock limit.
+        let client = Client()
+        // WO-874@v3: Serialize access to the received bytes.
+        let reader = DispatchQueue(label: "overflow.client")
+        reader.async { [socket = sockets[0]] in
+            // WO-874@v3: Collect headers and payload across partial reads.
             var buffer = [UInt8](repeating: 0, count: 65536)
-            while recv(sockets[0], &buffer, buffer.count, 0) > 0 {}
+            while true {
+                // WO-874@v3: Retry interrupted reads until the writer shuts down.
+                let count = recv(socket, &buffer, buffer.count, 0)
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { break }
+                client.response.append(contentsOf: buffer.prefix(count))
+            }
         }
 
+        // WO-874@v3: Keep the overflow payload intact for the byte count check.
         var config = PastewatchConfig.defaultConfig
         config.enabledTypes = []
 
+        // WO-874@v3: Inspect the armed timer without waiting for expiration.
         let relay = SSEStreamRelay(
             clientSocket: sockets[1],
             sendFlags: 0,
             redactionMode: .perSSEEvent,
             config: config,
             severity: .high,
-            idleTimeoutSeconds: 0.05,
-            maxSessionSeconds: 10
+            idleTimeoutSeconds: 3600
         )
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [OverflowThenHangStreamURLProtocol.self]
-        let delegateQueue = OperationQueue()
-        delegateQueue.maxConcurrentOperationCount = 1
-        let session = URLSession(configuration: configuration, delegate: relay, delegateQueue: delegateQueue)
+        // WO-874@v3: Supply an unstarted task to the delegate callback.
+        let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
+        // WO-874@v3: Avoid network scheduling during the overflow scan.
+        let task = session.dataTask(with: URL(string: "https://example.test/stream")!)
+        // WO-874@v3: Cross the parser limit in one callback.
+        let payload = Data(repeating: 0x61, count: SSEFrameParser.maxFrameBytes + 1)
+        // WO-874@v3: Deliver the response head first, as URLSession does, so a real status is relayed.
+        let head = try XCTUnwrap(HTTPURLResponse(
+            url: URL(string: "https://example.test/stream")!, statusCode: 200, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "text/event-stream"]
+        ))
+        relay.urlSession(session, dataTask: task, didReceive: head) { _ in }
+        // WO-874@v3: Require a deadline set beyond the start of delivery.
+        let before = DispatchTime.now()
+        relay.urlSession(session, dataTask: task, didReceive: payload)
 
-        let finished = expectation(description: "relay returns after overflow idle timeout")
-        let request = URLRequest(url: URL(string: "https://example.test/stream")!)
-        DispatchQueue.global().async {
-            relay.execute(request: request, session: session)
-            finished.fulfill()
+        // WO-874@v3: Finish the drain even if a reflected property is missing; without EOF the reader never returns.
+        guard shutdown(sockets[1], SHUT_WR) == 0 else {
+            XCTFail("shutdown failed")
+            return
         }
+        // WO-874@v3: Count only the body after the HTTP headers.
+        let response = reader.sync { client.response }
+        XCTAssertTrue(response.starts(with: Data("HTTP/1.1 200".utf8)))
+        // WO-874@v3: Require a complete header boundary before counting bytes.
+        let headers = try XCTUnwrap(response.range(of: Data("\r\n\r\n".utf8)))
+        XCTAssertEqual(response[headers.upperBound...].count, payload.count)
 
-        XCTAssertTrue(OverflowThenHangStreamURLProtocol.waitForStop(timeout: 2))
-        shutdown(sockets[0], SHUT_RDWR)
-        wait(for: [finished], timeout: 2)
+        // WO-874@v3: Missing or renamed relay fields must fail the test.
+        let state = Mirror(reflecting: relay)
+        XCTAssertFalse(try XCTUnwrap(state.descendant("clientEpipe") as? Bool))
+        // WO-874@v3: Wait for any cancellation queued by the overflow path.
+        let timerQueue = try XCTUnwrap(state.descendant("timerQueue") as? DispatchQueue)
+        try timerQueue.sync {
+            let timer = try XCTUnwrap(state.descendant("idleTimer") as? DispatchSourceTimer)
+            XCTAssertFalse(timer.isCancelled)
+            // WO-874@v3: A retained timer must also have a future deadline.
+            let deadline = try XCTUnwrap(state.descendant("idleDeadline") as? DispatchTime)
+            XCTAssertGreaterThan(deadline.uptimeNanoseconds, before.uptimeNanoseconds)
+        }
     }
 
     func testSSEStreamRelayRawStreamInjectsAlertBeforeSplitDone() {
@@ -1159,47 +1211,6 @@ private class StatsThenHangStreamURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
-}
-
-private class OverflowThenHangStreamURLProtocol: URLProtocol {
-    private static let lock = NSLock()
-    private static var stopSemaphore = DispatchSemaphore(value: 0)
-
-    static func reset() {
-        lock.lock()
-        stopSemaphore = DispatchSemaphore(value: 0)
-        lock.unlock()
-    }
-
-    static func waitForStop(timeout: TimeInterval) -> Bool {
-        stopSemaphore.wait(timeout: .now() + timeout) == .success
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        guard let url = request.url,
-              let response = HTTPURLResponse(
-                url: url,
-                statusCode: 200,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "text/event-stream"]
-              ) else {
-            return
-        }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(repeating: 0x61, count: SSEFrameParser.maxFrameBytes + 1))
-    }
-
-    override func stopLoading() {
-        Self.stopSemaphore.signal()
-    }
 }
 
 private class ControlledDoneStreamURLProtocol: URLProtocol {
