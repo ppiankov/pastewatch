@@ -64,6 +64,8 @@ struct Fix: ParsableCommand {
         let plan = Remediation.buildPlan(results: filteredResults, minSeverity: minSeverity)
 
         if plan.actions.isEmpty {
+            // WO-804@v6: an advisory-only plan still lists what was deliberately not moved.
+            printAdvisories(plan)
             FileHandle.standardError.write(Data("No fixable secrets found.\n".utf8))
             return
         }
@@ -155,6 +157,9 @@ struct Fix: ParsableCommand {
             FileHandle.standardError.write(Data(detail.utf8))
         }
 
+        // WO-804@v6: refused matches are listed after the moves so the plan shows both sides of the gate.
+        printAdvisories(plan)
+
         let envCount = plan.envEntries.count
         FileHandle.standardError.write(Data("  .env file: \(envCount) entries to generate\n".utf8))
 
@@ -167,5 +172,14 @@ struct Fix: ParsableCommand {
         FileHandle.standardError.write(
             Data("\(plan.actions.count) secrets -> \(envCount) env vars. \(verb)\n".utf8)
         )
+    }
+
+    // WO-804@v6: advisory notices print type, file and line only; the value never reaches the output.
+    private func printAdvisories(_ plan: FixPlan) {
+        for advisory in plan.advisories {
+            let line = "  \(advisory.filePath):\(advisory.line)  \(advisory.type.rawValue)"
+                + " (\(advisory.severity.rawValue)) — advisory, not moved\n"
+            FileHandle.standardError.write(Data(line.utf8))
+        }
     }
 }

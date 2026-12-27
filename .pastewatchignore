@@ -1,0 +1,7 @@
+# pastewatch/WO-795 bootstrap, temporary: fake secret-shaped test fixtures and detector patterns. Removed by step 5.
+PastewatchTests/
+Sources/PastewatchCore/AgentSetup.swift
+Sources/PastewatchCore/CommandParser.swift
+Sources/PastewatchCore/DetectionRules.swift
+Sources/PastewatchCore/DirectoryScanner.swift
+Sources/PastewatchCore/Types.swift

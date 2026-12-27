@@ -3,6 +3,9 @@
 # WO-653@v1: match the build-linux Swift version in .github/workflows/ci.yml.
 SWIFT_LINUX_IMAGE := swift:5.9-jammy
 
+# WO-792: default local CLI installation to the operator's user bin directory.
+INSTALL_DIR ?= $(HOME)/.local/bin
+
 .PHONY: help
 help: ## Show this help message
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -97,9 +100,38 @@ dmg: app ## Build DMG installer
 build-cli: ## Build CLI debug binary
 	swift build --target PastewatchCLI
 
+# WO-792: link the executable product and expose the CLI's installed name in the release directory.
 .PHONY: release-cli
 release-cli: ## Build CLI release binary
-	swift build -c release --target PastewatchCLI
+	swift build -c release --product PastewatchCLI
+	ln -sfn PastewatchCLI .build/release/pastewatch-cli
+
+# WO-792: replace the CLI atomically and verify the installed file is selected by PATH.
+.PHONY: install
+install: release-cli ## Install release CLI into INSTALL_DIR and check PATH
+	@set -eu; \
+		mkdir -p "$(INSTALL_DIR)"; \
+		target="$(INSTALL_DIR)/pastewatch-cli"; \
+		if [ -d "$$target" ]; then \
+			echo "Cannot install: $$target is a directory" >&2; \
+			exit 1; \
+		fi; \
+		tmp=$$(mktemp "$(INSTALL_DIR)/.pastewatch-cli.XXXXXX"); \
+		trap 'rm -f "$$tmp"' EXIT; \
+		cp .build/release/pastewatch-cli "$$tmp"; \
+		chmod 755 "$$tmp"; \
+		mv -f "$$tmp" "$$target"; \
+		"$$target" --version; \
+		resolved=$$(command -v pastewatch-cli || true); \
+		if [ -z "$$resolved" ]; then \
+			echo "Installed $$target, but pastewatch-cli was not found on PATH" >&2; \
+			exit 1; \
+		fi; \
+		echo "PATH resolves pastewatch-cli to $$resolved"; \
+		if [ ! "$$resolved" -ef "$$target" ]; then \
+			echo "Installed $$target is shadowed by $$resolved" >&2; \
+			exit 1; \
+		fi
 
 .PHONY: all
 all: lint test release release-cli ## Run lint, tests, and build all releases

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-23
+
+### Added
+<!-- WO-792: install the local release CLI atomically and expose stale PATH copies. -->
+- Add `make install` to build and atomically install `pastewatch-cli` into `INSTALL_DIR` (default `~/.local/bin`), report its version and PATH resolution, and fail if PATH selects a different copy.
+
+### Security
+<!-- WO-789@v2: sk-sp- plan keys fell to the ambiguous Credential class and the MCP read returned them unmasked. -->
+- Detect Alibaba Model Studio `sk-sp-` plan keys (Coding Plan, Token Plan) as intrinsic DashScope API keys, so the MCP read masks them and `scan --check` blocks them instead of passing them as advisory Credential findings. (WO-789)
+<!-- WO-804@v6: fix planned advisory-only matches as moves, copying WO-756's JSON token advisories into .env without patching the source. -->
+- `fix` now plans moves only for matches the mutation choke point authorizes (intrinsic format, exact known secret, custom rule); advisory-only findings — including WO-756's token-located JSON advisories — are listed as "advisory, not moved" with type, file and line, and are never copied into `.env`. (WO-804)
+
+### Changed
+- Repository: a temporary `.pastewatchignore` excludes the secret-shaped test fixtures and the detector-pattern sources from directory scans of this repository; it is removed once the fixtures are built at runtime (WO-795).
+<!-- WO-791@v1: a committed .verify defines the repository's local build-and-test gate. -->
+- Add a root `.verify` that runs `swift build && swift test`, the repository's local build-and-test gate for pre-push and local verification. (WO-791)
+
+### Fixed
+<!-- WO-756@v2: advisory-only matches in escaped JSON strings no longer make the whole file unscannable. -->
+- Report a pattern match that carries no mutation authorization (File Path, keyword-pattern Credential, API Key without a provider format) inside a JSON-escaped string at its string token, with line and `byte_offset`, instead of failing the file as unscannable; `scan --file`, `scan --dir` and the protected read now complete (exit 0 or 6, never 2) on JSON such as hook fixtures and tokencontrol `report.json`. An intrinsic-format secret inside an escaped token, and a key-named JSON credential whose value is escaped, still fail closed (exit 2). (WO-756)
+
 ## [0.45.3] - 2026-10-30
 
 ### Fixed

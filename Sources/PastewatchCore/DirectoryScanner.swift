@@ -703,6 +703,12 @@ public struct DirectoryScanner {
                     parsedRange: vm.range,
                     state: &sourceRangeState
                 ) else {
+                    // WO-756@v2: a match with no mutation authorization needs no replacement range, so it is
+                    // reported at its JSON string token. Authorized matches keep the fail-closed throw below.
+                    if let advisory = tokenLocatedAdvisory(vm, filePath: relativePath, state: sourceRangeState) {
+                        matches.append(advisory)
+                        continue
+                    }
                     // WO-686@v1: a location is reportable even when the replacement range remains unsafe.
                     throw structuredRangeError(vm, line: pv.line, filePath: relativePath, state: sourceRangeState)
                 }
@@ -730,6 +736,9 @@ public struct DirectoryScanner {
                 ) else {
                     // WO-686@v1: key-aware findings receive the same value-free failure metadata.
                     let finding = DetectedMatch(type: .credential, value: pv.value, range: pv.value.startIndex..<pv.value.endIndex)
+                    // WO-756@v2: this branch deliberately keeps the fail-closed throw. The existing
+                    // testEscapedStructuredCredentialFailsClosedWhenRangeCannotBeMapped pins it, so carving out a
+                    // key-named Credential needs an architect decision, not a builder one.
                     throw structuredRangeError(finding, line: pv.line, filePath: relativePath, state: sourceRangeState)
                 }
                 guard !matches.contains(where: {
@@ -804,14 +813,35 @@ public struct DirectoryScanner {
     }
 
     // WO-686@v1: Foundation validates decoded literals; token offsets are diagnostic-only and never authorize rewriting.
+    // WO-756@v2: failure diagnostics and reported advisories share one token lookup, so their locations cannot disagree.
     private static func jsonValueByteOffset(_ value: String, in content: String) -> Int? {
+        jsonValueTokenRange(value, in: content).map { content.utf8.distance(from: content.startIndex, to: $0.lowerBound) }
+    }
+
+    // WO-756@v2: an unauthorized match is reported at its string token (quotes included) so its start equals the offset.
+    // WO-756@v2: the range is a location only; every rewriting consumer filters on authorization before using ranges.
+    private static func tokenLocatedAdvisory(
+        _ match: DetectedMatch, filePath: String, state: SourceRangeState
+    ) -> DetectedMatch? {
+        guard state.isJSON, match.mutationAuthorizationSources.isEmpty,
+              let token = jsonValueTokenRange(state.parsedContent, in: state.content) else { return nil }
+        let advisory = sourceMatch(
+            match, range: token, line: lineNumber(at: token.lowerBound, in: state.content),
+            filePath: filePath, parsedContent: state.parsedContent, source: state.content
+        )
+        // WO-756@v2: the copy must stay unauthorized; any drift falls back to the fail-closed throw.
+        return advisory.mutationAuthorizationSources.isEmpty ? advisory : nil
+    }
+
+    // WO-686@v1: Foundation validates decoded literals; token offsets are diagnostic-only and never authorize rewriting.
+    private static func jsonValueTokenRange(_ value: String, in content: String) -> Range<String.Index>? {
         guard let regex = try? NSRegularExpression(pattern: #"\"(?:[^\"\\]|\\[\s\S])*\""#) else { return nil }
         for token in regex.matches(in: content, range: NSRange(content.startIndex..., in: content)) {
             guard let range = Range(token.range, in: content),
                   content[range.upperBound...].drop(while: { $0.isWhitespace }).first != ":",
                   let literal = try? JSONSerialization.jsonObject(with: Data(content[range].utf8), options: [.fragmentsAllowed]) as? String,
                   literal == value else { continue }
-            return content.utf8.distance(from: content.startIndex, to: range.lowerBound)
+            return range
         }
         return nil
     }

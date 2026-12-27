@@ -305,6 +305,25 @@ public struct DetectionRules {
             result.append((.dashscopeKey, regex))
         }
 
+        // WO-789@v2: Alibaba Model Studio plan keys (Coding Plan, Token Plan) share the sk-sp- prefix.
+        // Prefix sources, read 2026-12-17 (neither page carries a publication date):
+        //   https://help.aliyun.com/en/model-studio/coding-plan-faq (key "starts with sk-sp-")
+        //   https://help.aliyun.com/en/model-studio/token-plan-faq (key "starts with sk-sp-")
+        // Alibaba documents only the prefix; every example is a run of x. The rest of the shape is
+        // the operator's observation of two keys, recorded as FORMAT OBSERVATION notes 96455 and
+        // 96458 on pastewatch/WO-789 ("format observed by the operator, pastewatch/WO-789 note
+        // 96455"): 1 to 6 short dot-terminated header segments, then one long base64url final
+        // segment (a DER ECDSA signature of 94 to 96 characters; the 64-character floor is below it).
+        // The match must span every '-', '_' and '.' of the token and stop only at a non-base64url
+        // character: a truncated match leaves the tail in plaintext. Fixture id: dashscope-plan-key.
+        // Same type as sk-ws-, so the type lists and the authorization tier are unchanged.
+        if let regex = try? NSRegularExpression(
+            pattern: #"(?<![A-Za-z0-9_-])sk-sp-(?:[A-Za-z0-9_-]{1,32}\.){1,6}[A-Za-z0-9_-]{64,}(?![A-Za-z0-9_-])"#,
+            options: []
+        ) {
+            result.append((.dashscopeKey, regex))
+        }
+
         // Groq API Key - high confidence
         // gsk_ prefix
         if let regex = try? NSRegularExpression(
