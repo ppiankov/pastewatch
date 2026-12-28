@@ -33,9 +33,34 @@ public struct FixAction {
     }
 }
 
+// WO-804@v6: the choke point refuses advisory matches; the plan accounts for them by location only,
+// so a notice structurally cannot carry a secret value into plan output or .env.
+/// A detected match that mutation authorization refused, listed but never moved.
+public struct FixAdvisory {
+    public let filePath: String
+    public let line: Int
+    public let type: SensitiveDataType
+    public let severity: Severity
+
+    public init(filePath: String, line: Int, type: SensitiveDataType, severity: Severity) {
+        self.filePath = filePath
+        self.line = line
+        self.type = type
+        self.severity = severity
+    }
+}
+
 /// Complete fix plan for a directory scan.
 public struct FixPlan {
     public let actions: [FixAction]
+    // WO-804@v6: unauthorized matches stay visible as advisories instead of becoming actions.
+    public let advisories: [FixAdvisory]
+
+    // WO-804@v6: the default keeps action-only plan constructors source-compatible.
+    public init(actions: [FixAction], advisories: [FixAdvisory] = []) {
+        self.actions = actions
+        self.advisories = advisories
+    }
 
     /// Deduplicated env entries (key → value) for .env file generation.
     public var envEntries: [(key: String, value: String)] {
@@ -62,15 +87,20 @@ public enum Remediation {
         minSeverity: Severity = .defaultRemediationThreshold
     ) -> FixPlan {
         var actions: [FixAction] = []
+        // WO-804@v6: exhaustive accounting — refused matches are listed, never silently dropped.
+        var advisories: [FixAdvisory] = []
         var usedNames: [String: Int] = [:]
 
         for fr in results {
             let fileName = URL(fileURLWithPath: fr.filePath).lastPathComponent
             let isEnvFile = DotenvClassifier.isDotenvFile(fileName)
             let ext = isEnvFile ? "env" : URL(fileURLWithPath: fr.filePath).pathExtension.lowercased()
-            for match in fr.matches {
-                guard match.effectiveSeverity >= minSeverity else { continue }
-
+            // WO-804@v6: severity eligibility is unchanged; authorization is decided only by the choke point.
+            let eligible = fr.matches.filter { $0.effectiveSeverity >= minSeverity }
+            // WO-804@v6: partitionMutationMatches is the one mutation-authorization gate (intrinsicFormat,
+            // exactKnownSecret, customRule evidence); advisory classes never become FixActions.
+            let partition = partitionMutationMatches(eligible, site: .cliScan, minAdvisorySeverity: minSeverity)
+            for match in partition.authorized {
                 var name = suggestEnvVarName(match: match, fileContent: fr.content)
                 name = deduplicateName(name, usedNames: &usedNames)
 
@@ -86,9 +116,18 @@ public enum Remediation {
                     severity: match.effectiveSeverity
                 ))
             }
+            // WO-804@v6: advisories carry type, file and line only — never the value.
+            for match in partition.advisory {
+                advisories.append(FixAdvisory(
+                    filePath: fr.filePath,
+                    line: match.line,
+                    type: match.type,
+                    severity: match.effectiveSeverity
+                ))
+            }
         }
 
-        return FixPlan(actions: actions)
+        return FixPlan(actions: actions, advisories: advisories)
     }
 
     // MARK: - Env var name suggestion

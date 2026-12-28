@@ -207,3 +207,161 @@ final class ProviderTokenPatternTests: XCTestCase {
         XCTAssertTrue(DetectionRules.scan(squareLookalike, config: .defaultConfig).isEmpty)
     }
 }
+
+// WO-789@v2: plan-key fixtures are assembled from fragments at runtime so no source line stores a key.
+// Only the shape recorded in pastewatch/WO-789 notes 96455 and 96458 is reproduced; the operator's key
+// is never a fixture. Fixture id: dashscope-plan-key.
+enum DashScopePlanKeyFixture {
+    // WO-789@v2: the prefix is joined so no source line carries a complete detector prefix.
+    static let prefix = ["sk-", "sp-"].joined()
+    // WO-789@v2: header lengths 1, 4 and 4 with a 95-character final segment are the observed shape.
+    static let observedHeaderLengths = [1, 4, 4]
+    // WO-789@v2: the bounds the detector enforces; each has an edge fixture and a one-past near miss.
+    static let maxHeaderSegments = 6
+    static let maxHeaderSegmentLength = 32
+    static let finalSegmentFloor = 64
+    // WO-789@v2: a leak check slides this many characters over the key body.
+    static let leakWindowWidth = 8
+    // WO-789@v2: base64url letters and digits; '-' and '_' are added only where a test places them.
+    private static let alphanumerics = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+    // WO-789@v2: 7 is coprime to 62, so up to 62 consecutive characters never repeat.
+    private static let alphanumericStride = 7
+
+    // WO-789@v2: deterministic, non-repeating filler keeps the window check meaningful without randomness.
+    static func filler(_ count: Int, seed: Int) -> String {
+        String((0..<count).map { alphanumerics[(seed + $0 * alphanumericStride) % alphanumerics.count] })
+    }
+
+    // WO-789@v2: every header segment is dot-terminated, as in the observed key.
+    static func headerSegments(lengths: [Int]) -> String {
+        lengths.enumerated().map { filler($0.element, seed: 11 + $0.offset * 5) + "." }.joined()
+    }
+
+    // WO-789@v2: 95 characters with '-' and '_' placed after the 64-character floor, so a pattern that
+    // stops the final segment at the first '-' or '_' still matches and leaves a plaintext tail.
+    static func observedFinalSegment() -> String {
+        filler(66, seed: 3) + "-" + filler(14, seed: 29) + "_" + filler(13, seed: 41)
+    }
+
+    // WO-789@v2: one builder for the well-formed key and every bound or near-miss variation.
+    static func make(
+        headerLengths: [Int] = DashScopePlanKeyFixture.observedHeaderLengths,
+        finalSegment: String = DashScopePlanKeyFixture.observedFinalSegment()
+    ) -> String {
+        prefix + headerSegments(lengths: headerLengths) + finalSegment
+    }
+
+    // WO-789@v2: the first window of the key body (after the prefix) found in text, nil when none leaks.
+    static func leakedWindow(of key: String, in text: String, width: Int = DashScopePlanKeyFixture.leakWindowWidth) -> String? {
+        let body = Array(key.dropFirst(prefix.count))
+        guard body.count >= width else { return nil }
+        for start in 0...(body.count - width) {
+            let window = String(body[start..<(start + width)])
+            if text.contains(window) { return window }
+        }
+        return nil
+    }
+}
+
+// WO-789@v2: sk-sp- plan keys are intrinsic DashScope keys; near misses stay non-intrinsic.
+final class DashScopePlanKeyPatternTests: XCTestCase {
+    // WO-789@v2: a degenerate fixture would make every detector test below pass or fail vacuously.
+    func testFixtureHasTheObservedShape() throws {
+        let key = DashScopePlanKeyFixture.make()
+        XCTAssertTrue(key.hasPrefix(DashScopePlanKeyFixture.prefix))
+        let parts = key.dropFirst(DashScopePlanKeyFixture.prefix.count)
+            .split(separator: ".", omittingEmptySubsequences: false)
+        XCTAssertEqual(parts.map(\.count), [1, 4, 4, 95])
+        let finalSegment = try XCTUnwrap(parts.last)
+        XCTAssertTrue(finalSegment.contains("-"))
+        XCTAssertTrue(finalSegment.contains("_"))
+        let leadingRun = finalSegment.prefix { $0 != "-" && $0 != "_" }.count
+        XCTAssertGreaterThanOrEqual(leadingRun, DashScopePlanKeyFixture.finalSegmentFloor)
+    }
+
+    // WO-789@v2: the whole token, through every '-' and '_', is one DashScope match with intrinsic authorization.
+    func testPlanKeyIsDetectedWholeAsIntrinsicDashScopeKey() throws {
+        try TestConfigHelper.withIsolatedGlobalConfig { _ in
+            let key = DashScopePlanKeyFixture.make()
+            let matches = DetectionRules.scan(key, config: .defaultConfig)
+            XCTAssertEqual(matches.count, 1)
+            let match = try XCTUnwrap(matches.first)
+            XCTAssertEqual(match.type, .dashscopeKey)
+            XCTAssertEqual(match.type.rawValue, "DashScope API Key")
+            XCTAssertEqual(match.value, key)
+            XCTAssertTrue(match.mutationAuthorizationSources.contains(.intrinsicFormat))
+            XCTAssertNil(match.advisory)
+            XCTAssertGreaterThanOrEqual(match.effectiveSeverity, .high)
+        }
+    }
+
+    // WO-789@v2: surrounding punctuation, including a sentence-ending '.', neither truncates nor extends the match.
+    func testPlanKeyIsMatchedWholeInsideSurroundingText() throws {
+        try TestConfigHelper.withIsolatedGlobalConfig { _ in
+            let key = DashScopePlanKeyFixture.make()
+            let contexts = [
+                "Use \(key) now", "Use \(key).", "Use \(key), then", "(\(key))",
+                "\"\(key)\"", "'\(key)'", "token: \(key)\n", "export DASHSCOPE_API_KEY=\(key)\n",
+            ]
+            for context in contexts {
+                let found = DetectionRules.scan(context, config: .defaultConfig).filter { $0.type == .dashscopeKey }
+                XCTAssertEqual(
+                    found.map(\.value), [key],
+                    "context: \(context.replacingOccurrences(of: key, with: "<key>"))"
+                )
+            }
+        }
+    }
+
+    // WO-789@v2: each bound from note 96455 is matched whole at its edge.
+    func testBoundaryShapesAreMatchedWhole() throws {
+        try TestConfigHelper.withIsolatedGlobalConfig { _ in
+            let floorFinal = DashScopePlanKeyFixture.filler(DashScopePlanKeyFixture.finalSegmentFloor, seed: 5)
+            let longFinal = DashScopePlanKeyFixture.filler(DashScopePlanKeyFixture.finalSegmentFloor * 2, seed: 9)
+            let widestHeaders = Array(
+                repeating: DashScopePlanKeyFixture.maxHeaderSegmentLength,
+                count: DashScopePlanKeyFixture.maxHeaderSegments
+            )
+            let keys = [
+                DashScopePlanKeyFixture.make(headerLengths: [1], finalSegment: floorFinal),
+                DashScopePlanKeyFixture.make(headerLengths: widestHeaders, finalSegment: floorFinal),
+                DashScopePlanKeyFixture.make(finalSegment: longFinal),
+            ]
+            for key in keys {
+                let found = DetectionRules.scan(key, config: .defaultConfig).filter { $0.type == .dashscopeKey }
+                XCTAssertEqual(found.map(\.value), [key])
+                XCTAssertTrue(found.first?.mutationAuthorizationSources.contains(.intrinsicFormat) == true)
+            }
+        }
+    }
+
+    // WO-789@v2: the documentation placeholder, one-past-the-bound shapes, wrong prefixes and
+    // prefix-in-identifier values must not become intrinsic DashScope keys.
+    func testNearMissesAreNotIntrinsicDashScopeKeys() throws {
+        try TestConfigHelper.withIsolatedGlobalConfig { _ in
+            let fixture = DashScopePlanKeyFixture.self
+            let key = fixture.make()
+            let body = String(key.dropFirst(fixture.prefix.count))
+            let nearMisses: [(label: String, text: String)] = [
+                ("documentation placeholder", fixture.prefix + String(repeating: "x", count: 32)),
+                ("prefix without segments", fixture.prefix),
+                ("prefix in prose", "The plan key prefix is \(fixture.prefix) in prose."),
+                ("63-character final segment", fixture.make(finalSegment: fixture.filler(fixture.finalSegmentFloor - 1, seed: 5))),
+                ("33-character header segment", fixture.make(headerLengths: [fixture.maxHeaderSegmentLength + 1])),
+                (
+                    "seven header segments",
+                    fixture.make(headerLengths: Array(repeating: 4, count: fixture.maxHeaderSegments + 1))
+                ),
+                ("wrong prefix", ["sk-", "xp-"].joined() + body),
+                ("underscore prefix", ["sk_", "sp_"].joined() + body),
+                ("hyphen-led identifier", "my-" + key),
+                ("underscore-led identifier", "my_" + key),
+                ("alphanumeric-led identifier", "x" + key),
+            ]
+            for nearMiss in nearMisses {
+                let found = DetectionRules.scan(nearMiss.text, config: .defaultConfig).filter { $0.type == .dashscopeKey }
+                XCTAssertTrue(found.isEmpty, "near miss matched as a DashScope key: \(nearMiss.label)")
+            }
+        }
+    }
+}

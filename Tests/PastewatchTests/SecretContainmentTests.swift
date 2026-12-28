@@ -120,3 +120,109 @@ final class SecretContainmentTests: XCTestCase {
         }
     }
 }
+
+// WO-789@v2: sk-sp- plan keys must be masked on the MCP read and blocked by scan --check, not left advisory.
+// Fixtures come from DashScopePlanKeyFixture (fragments at runtime); fixture id: dashscope-plan-key.
+final class DashScopePlanKeyContainmentTests: XCTestCase {
+    private let config = PastewatchConfig.defaultConfig
+
+    // WO-789@v2: a named result, because SwiftLint's large_tuple rule rejects a 3-member tuple.
+    private struct PlanKeyRead {
+        let decision: MCPReadDecision
+        let text: String
+        let entries: [RedactionEntry]
+    }
+
+    // WO-789@v2: the production MCP read path: file-aware scan, read decision, then placeholder redaction.
+    private func mcpRead(
+        _ content: String, ext: String = "txt", path: String = "fixture.txt"
+    ) throws -> PlanKeyRead {
+        let matches = try DirectoryScanner.scanFileContentOrThrow(
+            content: content, ext: ext, relativePath: path, config: config
+        )
+        let decision = MCPReadDecision.evaluate(
+            matches: matches, content: content, config: config, minimumSeverity: .high, filePath: path
+        )
+        let (text, entries) = try decision.redact(content: content, store: RedactionStore(), filePath: path)
+        return PlanKeyRead(decision: decision, text: text, entries: entries)
+    }
+
+    // WO-789@v2: the read returns a placeholder in place of the whole key and no window of it survives.
+    func testMCPReadMasksPlanKeyWithNoKeyWindowSurviving() throws {
+        try TestConfigHelper.withIsolatedGlobalConfig { _ in
+            let key = DashScopePlanKeyFixture.make()
+            let read = try mcpRead("prefix|\(key)|suffix")
+            XCTAssertEqual(read.entries.count, 1)
+            let entry = try XCTUnwrap(read.entries.first)
+            XCTAssertEqual(entry.type, SensitiveDataType.dashscopeKey.rawValue)
+            XCTAssertEqual(read.text, "prefix|\(entry.placeholder)|suffix")
+            XCTAssertNil(DashScopePlanKeyFixture.leakedWindow(of: key, in: read.text))
+            XCTAssertTrue(read.decision.reportedAdvisories.isEmpty)
+        }
+    }
+
+    // WO-789@v2: scan --check fails on any actionable finding when no --fail-on-severity is given
+    // (ScanCommand.shouldFail); this asserts the same GuardDecision input reports an authorized key.
+    func testScanCheckBlocksPlanKey() throws {
+        try TestConfigHelper.withIsolatedGlobalConfig { _ in
+            let key = DashScopePlanKeyFixture.make()
+            let content = "prefix|\(key)|suffix"
+            let matches = DetectionRules.scan(content, config: config)
+            let reportable = GuardDecision.evaluate(
+                matches: matches, content: content, config: config, minimumSeverity: nil, filePath: "fixture.txt"
+            ).reportableMatches
+            let blocking = reportable.filter { $0.advisory != .documentationPolicy && $0.type == .dashscopeKey }
+            XCTAssertEqual(blocking.count, 1)
+            XCTAssertEqual(blocking.first?.value, key)
+            XCTAssertTrue(blocking.first?.mutationAuthorizationSources.contains(.intrinsicFormat) == true)
+        }
+    }
+
+    // WO-789@v2: the leaked settings-file shape (an env block with a *_API_KEY name) is masked, not advisory.
+    func testJSONSettingsEnvBlockMasksPlanKeyInsteadOfAdvisory() throws {
+        try TestConfigHelper.withIsolatedGlobalConfig { _ in
+            let key = DashScopePlanKeyFixture.make()
+            let path = "settings.json"
+            let content = "{\n  \"env\": {\n    \"BAILIAN_CODING_PLAN_API_KEY\": \"\(key)\"\n  }\n}\n"
+            let read = try mcpRead(content, ext: "json", path: path)
+            XCTAssertEqual(read.entries.count, 1)
+            let entry = try XCTUnwrap(read.entries.first)
+            XCTAssertEqual(entry.type, SensitiveDataType.dashscopeKey.rawValue)
+            XCTAssertTrue(read.text.contains("\"BAILIAN_CODING_PLAN_API_KEY\": \"\(entry.placeholder)\""))
+            XCTAssertNil(DashScopePlanKeyFixture.leakedWindow(of: key, in: read.text))
+            let metadata = read.decision.findingMetadata(entries: read.entries, content: content, filePath: path)
+            XCTAssertEqual(metadata["advisories"], JSONValue.array([]))
+            XCTAssertNil(metadata["notice"])
+        }
+    }
+
+    // WO-789@v2: a sentence-ending '.' follows the key; the whole key is masked and the '.' stays.
+    func testSentenceEndingPeriodStillMasksWholeKey() throws {
+        try TestConfigHelper.withIsolatedGlobalConfig { _ in
+            let key = DashScopePlanKeyFixture.make()
+            let read = try mcpRead("Rotate \(key). Then restart.")
+            XCTAssertEqual(read.entries.count, 1)
+            let entry = try XCTUnwrap(read.entries.first)
+            XCTAssertEqual(read.text, "Rotate \(entry.placeholder). Then restart.")
+            XCTAssertNil(DashScopePlanKeyFixture.leakedWindow(of: key, in: read.text))
+        }
+    }
+
+    // WO-789@v2: mutation authorization is uniform, so every site contains the complete key bytes.
+    func testEveryMutationSiteContainsPlanKeyBytes() throws {
+        try TestConfigHelper.withIsolatedGlobalConfig { _ in
+            let key = DashScopePlanKeyFixture.make()
+            let content = "prefix|\(key)|suffix"
+            let matches = DetectionRules.scan(content, config: config)
+            XCTAssertEqual(matches.filter { $0.type == .dashscopeKey }.count, 1)
+            for site in MutationSite.allCases {
+                let outcome = applyAuthorizedMutations(
+                    to: content, matches: matches, site: site, minAdvisorySeverity: .low
+                )
+                XCTAssertNil(DashScopePlanKeyFixture.leakedWindow(of: key, in: outcome.text), "leaked at \(site)")
+                XCTAssertTrue(outcome.text.hasPrefix("prefix|"), "overcaptured prefix at \(site)")
+                XCTAssertTrue(outcome.text.hasSuffix("|suffix"), "overcaptured suffix at \(site)")
+            }
+        }
+    }
+}
